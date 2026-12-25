@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 21
+local SPAWNER_VERSION = 22
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -119,7 +119,7 @@ local unitCache    = {}      -- unit file -> decoded entries (for the loaded cat
 local scriptsOn    = true    -- put tts/model.lua into spawned models
 local modelScript  = nil     -- tts/model.lua without comments, fetched on load
 local modelScriptJson = nil  -- the same, as a JSON string (encoded once, spliced into spawn data)
-local updateInfo   = nil     -- version.json when it announces a newer spawner (Settings > Update spawner)
+local loadId       = 0       -- counts catalog loads, so an old load's connection warning stays quiet
 local listMode     = "units" -- what the console's list column shows: "units", "import", "settings"
 local importText   = ""      -- what was pasted; kept here, the box itself isn't re-rendered
 local extendOn     = false   -- the Extend UI area is shown (and active)
@@ -389,10 +389,6 @@ local function buildXml()
             y = y - 0.5
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "scripts", COL_ROW, scriptsOn and "Model scripts: on" or "Model scripts: off")
             y = y - ROW_H - 0.06
-            if updateInfo then
-                row(cx, y - ROW_H / 2, LIST_W, ROW_H, "update", COL_ROW, "Update spawner to version " .. updateInfo.spawner)
-                y = y - ROW_H - 0.06
-            end
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "reload", COL_ROW, "Reload catalog")
         elseif not fe then
             text(cx, y - 0.4, LIST_W, 0.8, "Pick a faction on the left.", 'fontSize="26" alignment="UpperLeft"')
@@ -1079,6 +1075,10 @@ local function stripComments(text)
     end
     return table.concat(out, "\n") .. "\n"
 end
+-- TTS 2.0 asks the host before a script may use the internet; until then nothing loads.
+local CONNECT_HELP = "Please allow the connection to GitHub (the models and updates come from there): click the "
+    .. "shield icon at the bottom left, then Allow Always, then Reload catalog here."
+
 local function applyIndex(text)
     local ok, data = pcall(JSON.decode, text)
     if not ok or type(data) ~= "table" or type(data.factions) ~= "table" or #data.factions == 0 then
@@ -1089,8 +1089,7 @@ local function applyIndex(text)
     for _, f in ipairs(data.factions) do factionById[f.id] = f end
     buildImportIndex()
     if sel.f and not factionById[sel.f] then sel.f, sel.sub = nil, nil end
-    setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them."
-        .. (updateInfo and (" Spawner update available (version " .. updateInfo.spawner .. "): Settings > Update spawner.") or ""))
+    setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them.")
     -- The model script is fetched with a timestamp: it can change without a catalog update.
     fetch(RAW_BASE .. "tts/model.lua?v=" .. os.time(), function(text)
         if not text then
@@ -1106,24 +1105,25 @@ end
 local function loadIndex(catalogVersion)
     fetch(RAW_BASE .. "catalog/index.json?v=" .. tostring(catalogVersion or os.time()), function(text, err)
         if not text then
-            setStatus("Could not load the catalog index (" .. err .. ").")
+            setStatus("Could not connect (" .. err .. "). " .. CONNECT_HELP)
             return
         end
         applyIndex(text)
     end)
 end
 
--- Replaces this object with the same one running the published script (Settings > Update
--- spawner), respawned from its own data like the models in the Extend UI area. No script is
--- edited, and this file must never contain the functions that do that, not even in a comment:
--- TTS 2.0 stops scripts that spawn or install such code until the host allows it.
+-- Replaces this object with the same one running the published script, on load when
+-- version.json announces a newer spawner. It is respawned from its own data like the models in
+-- the Extend UI area. No script is edited, and this file must never contain the functions that
+-- do that, not even in a comment: TTS 2.0 stops scripts that spawn or install such code until
+-- the host allows it. If the update fails, this version goes on and loads the catalog.
 local function selfUpdate(v)
     setStatus("Updating spawner to version " .. v.spawner .. "...")
     fetch(RAW_BASE .. v.spawnerUrl .. "?v=" .. v.spawner, function(text)
         -- The new script must itself declare the version that version.json announces, or this
-        -- would offer the same update again and again.
+        -- would update again and again (GitHub can serve the old file for a few minutes).
         if not text or not string.find(text, "SPAWNER_VERSION = " .. v.spawner, 1, true) then
-            setStatus("Spawner update failed; using version " .. SPAWNER_VERSION .. ".")
+            loadIndex(v.catalog)
             return
         end
         local data = self.getData()
@@ -1137,16 +1137,25 @@ end
 
 local function loadCatalog()
     index = nil
-    setStatus("Loading catalog... If this stays, TTS is asking the host to allow internet access: "
-        .. "click the shield icon at the bottom left and click Allow Always (Allow for This Mod asks again every game).")
+    loadId = loadId + 1
+    local thisLoad = loadId
+    setStatus("Loading catalog...")
+    -- While TTS waits for the host's permission no answer comes at all, not even an error.
+    Wait.time(function()
+        if self ~= nil and not index and thisLoad == loadId then
+            setStatus("Not connected yet. " .. CONNECT_HELP)
+        end
+    end, 6)
     -- version.json is tiny and fetched with a timestamp so a new catalog is seen immediately;
     -- the other files are fetched with the catalog version, so GitHub's cache can serve them.
     fetch(RAW_BASE .. "catalog/version.json?v=" .. os.time(), function(text)
         local ok, v = pcall(JSON.decode, text or "")
         if not ok or type(v) ~= "table" then v = {} end
-        -- A newer spawner is offered in Settings (selfUpdate), not installed.
-        if type(v.spawner) == "number" and v.spawner > SPAWNER_VERSION and v.spawnerUrl then updateInfo = v end
-        loadIndex(v.catalog)
+        if type(v.spawner) == "number" and v.spawner > SPAWNER_VERSION and v.spawnerUrl then
+            selfUpdate(v)
+        else
+            loadIndex(v.catalog)
+        end
     end)
 end
 
@@ -1260,10 +1269,6 @@ function ACTIONS.settings()
 end
 
 function ACTIONS.reload() listMode = "units" loadCatalog() end
-
-function ACTIONS.update()
-    if updateInfo and notBusy() then selfUpdate(updateInfo) end
-end
 
 function ACTIONS.scripts()
     scriptsOn = not scriptsOn

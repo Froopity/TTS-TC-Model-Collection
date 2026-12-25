@@ -8,8 +8,8 @@ local tts/spawner.lua pointed at it, so it tests the local catalog and scripts b
 is pushed. Checks: catalog load, spawning a unit (platform, label, models with tag, memo,
 stripped model script, faction), reload keeps the unit, clicking it again removes it, warband
 import (legacy/example-export-new-antioch.json), the Extend UI area, and Clear all (skipped if
-other spawned objects are on the table: Clear all removes every spawned object), and Update
-spawner (an older version replaces itself). Removes
+other spawned objects are on the table: Clear all removes every spawned object), and the
+automatic update (an older version replaces itself on load). Removes
 everything it made unless --keep is given.
 """
 
@@ -272,26 +272,20 @@ end return {}""") or {}
     else:
         print("SKIP clear all: other spawned objects are on the table")
 
-    # --- Settings > Update spawner --------------------------------------------------------------
-    # A second hub pretending to be an older version replaces itself with the published script.
+    # --- automatic update -----------------------------------------------------------------------
+    # A second hub pretending to be an older version replaces itself on load.
     version = json.loads((ROOT / "catalog" / "version.json").read_text(encoding="utf-8"))["spawner"]
     current = f"SPAWNER_VERSION = {version}"
     t.check("update: version.json announces the local spawner's version", current in script, version)
-    old = t.lua(f"""local d = getObjectFromGUID('{hub}').getData()
-d.GUID, d.LuaScriptState, d.Nickname = nil, '', 'TC update test'
+    t.lua(f"""local d = getObjectFromGUID('{hub}').getData()
+d.GUID, d.LuaScriptState, d.Nickname = nil, '{{"token":"tcmupdatetest"}}', 'TC update test'
 d.LuaScript = {t.long_string(script.replace(current, "SPAWNER_VERSION = 1"))}
 return spawnObjectData({{data = d, position = {{0, 2, 6}}}}).getGUID()""")
-    offered = wait_for(lambda: t.lua(f"""local o = getObjectFromGUID('{old}')
-if not o then return false end
-return string.find(o.UI.getXml(), 'Spawner update available', 1, true) ~= nil"""), timeout=20)
-    t.check("update: offered, not installed by itself", bool(offered))
-    token = t.lua(f"return JSON.decode(getObjectFromGUID('{old}').script_state).token")
-    t.lua("ui_click(nil, nil, 'update') return 0", guid=old)
     new = wait_for(lambda: t.lua(f"""local n, r = 0, nil
 for _, o in ipairs(getObjects()) do if o.getName() == 'TC update test' then n, r = n + 1, o end end
 if n ~= 1 or not string.find(r.getLuaScript(), '{current}', 1, true) then return false end
 return JSON.decode(r.script_state).token"""), timeout=20)
-    t.check("update: replaced by the new version, same token", new == token, (new, token))
+    t.check("update: replaces itself on load, same token", new == "tcmupdatetest", new)
     return hub
 
 
