@@ -303,7 +303,7 @@ return o.clone({{position = {{p.x, p.y + 2, p.z - 3}}}}).getGUID()""")
     Tags = {'TCM_Test'}}}) return 0""")
     time.sleep(1)
     m = spawn_model(4, -6, {"f": "new-antioch", "u": "yeoman", "member": True})
-    n = spawn_model(6, -4, {"f": "new-antioch", "u": "yeoman"})
+    n = spawn_model(6, -4, {"f": "new-antioch", "u": "mechanized-heavy-infantry"})   # another unit
     time.sleep(3)
     lua(f"""getObjectFromGUID('{m}').setName('Member name') local p = getObjectFromGUID('{m}').getPosition()
 getObjectFromGUID('{n}').setPosition({{p.x, p.y + 1, p.z}}) return 0""")
@@ -313,7 +313,32 @@ getObjectFromGUID('{n}').setPosition({{p.x, p.y + 1, p.z}}) return 0""")
     gone = lua(f"return getObjectFromGUID('{m}') == nil")
     sn = model_state(n)
     check("swap: on the platform the member is replaced", gone and sn["member"] and sn["taken"] is False, sn)
+    check("swap: another unit's model takes over the member's unit", sn.get("u") == "yeoman", sn.get("u"))
     check("swap: name taken over", lua(f"return getObjectFromGUID('{n}').getName()") == "Member name")
+    # Any unit, from any mod: a figure without our script (a catalog model, stripped, with a
+    # foreign script) takes a Lieutenant's place, with his die.
+    lt = spawn_model(2.5, -6, {"f": "new-antioch", "u": "lieutenant", "member": True})
+    info, data = (ROOT / "catalog/units/mercenaries/observer.txt").read_text(encoding="utf-8").split("\n")[0].split("\t")
+    foreign = lua(f"""local d = JSON.decode({long_string(data)})
+d.LuaScript, d.Tags = 'foreign = true', {{'TCM_Test'}}
+return spawnObjectData({{data = d, position = {{7, 2, -9}}}}).getGUID()""")
+    d2 = lua("""return spawnObjectData({data = {Name = 'Die_6', Tags = {'TCM_Test'},
+  Transform = {posX = 2.5, posY = 4, posZ = -6, rotX = 0, rotY = 0, rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1}}}).getGUID()""")
+    time.sleep(2.5)
+    lua(f"""local o = getObjectFromGUID('{lt}') o.setName('The Lieutenant') local p = o.getPosition()
+getObjectFromGUID('{d2}').setPosition({{p.x, p.y + 1, p.z}}) return 0""")
+    lua(f"onObjectDrop('White', getObjectFromGUID('{d2}')) return 0", guid=lt)
+    time.sleep(1)
+    lua(f"""local p = getObjectFromGUID('{lt}').getPosition()
+getObjectFromGUID('{foreign}').setPosition({{p.x, p.y + 1, p.z}}) return 0""")
+    lua(f"onObjectDrop('White', getObjectFromGUID('{foreign}')) return 0", guid=lt)
+    time.sleep(2)
+    d = lua(f"""local r = {{n = 0}} for _, o in ipairs(getObjects()) do if o.getName() == 'The Lieutenant' then
+    local st, die = o.getTable('state'), getObjectFromGUID('{d2}')
+    r.n, r.u, r.member, r.name, r.y = r.n + 1, st.u, st.member, o.name, o.getPosition().y
+    r.die = die ~= nil and st.dice[1] == '{d2}' and die.memo == st.id and die.getLock() end end return r""")
+    check("swap: any model takes a member's place, with its die", d["n"] == 1 and d.get("u") == "lieutenant" and d["member"]
+          and d["name"] in ("Custom_Model", "Custom_Assetbundle") and d["die"] and d["y"] > 1.5, d)
     # Off the platform: a new member on the plain table must not swap.
     m2 = spawn_model(-6, -2, {"f": "new-antioch", "u": "yeoman", "member": True})
     n2 = spawn_model(-3, -2, {"f": "new-antioch", "u": "yeoman"})

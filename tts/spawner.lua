@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 20
+local SPAWNER_VERSION = 21
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -1002,7 +1002,7 @@ local function importWarband(warband, done)
         if #items > 0 then
             local name = tostring(warband["warband-name"] or "Warband")
             queueBlock("warband/" .. tostring(warband["warband-id"] or name), name, items,
-                "To swap a model: drop another model of the same unit on it (while it stands here)")
+                "To swap a model: drop any other model on it (while it stands here)")
         end
         flushQueue(function() done(#items, order, missing) end)
     end

@@ -14,9 +14,9 @@
 --  * Dice: drop any die onto the model. The real die stays, locked, floating on a half circle
 --    above the activation token, and moves with the model. Hover it and press 1-6 to turn it
 --    to that face; press 0 to take it off (it lands beside the model as a normal die).
---  * Swapping (imported warbands, while still on their platform): drop a catalog model of the
---    same unit, or any model from the spawner's Extend UI area, onto a warband model; the
---    dropped model takes over its name, rules, activation, dice and place.
+--  * Swapping (imported warbands, while still on their platform): drop any other model onto a
+--    warband model, of any unit or from any other mod; it takes over the warband model's name,
+--    rules, activation, dice and place.
 --  * Image tokens: drop a token tagged TCUITokenSimple / TCUITokenEquipment onto the model.
 --    It shows as an icon on a half circle below the activation token; click it to remove it.
 --  * Other TC table scripts: models carry the tag TCUIOperative and offer savePosition() and
@@ -781,35 +781,73 @@ function adoptMember(params)
         for _, g in ipairs(own) do state.dice[#state.dice + 1] = g end
         self.setName(params.name)
         self.setDescription(params.desc)
+        -- Counts as part of the warband for the spawner (removing its own unit there must not
+        -- remove it any more).
+        if params.memo then self.memo = params.memo end
+        if params.tags then self.setTags(params.tags) end
         for _, g in ipairs(state.dice) do
             local o = getObjectFromGUID(g)
             if o then o.memo = state.id end   -- the dice now belong to this model's id
         end
         destabilize()
         carryDice()
-        self.setPositionSmooth(params.pos, false, true)
+        local pos = params.pos
+        if params.floor then pos = {pos.x, params.floor - geometry().bottom + 0.05, pos.z} end
+        self.setPositionSmooth(pos, false, true)
         self.setRotationSmooth(params.rot, false, true)
         changed()
         land()
     end)
 end
 
--- A model dropped onto this warband member replaces it: a catalog model of the same unit, or
--- one without a unit (given the script in the spawner's Extend UI area: the player's own
--- models). Only while the member still stands on its import platform (setting up the
--- warband), so nothing swaps during a game. Only a model that isn't a member itself can
--- replace one, so two members bumping into each other never swap.
+-- Any model dropped onto this warband member replaces it, whatever its unit (a Mechanized
+-- Heavy Infantry can stand in for a Lieutenant). Only while the member still stands on its
+-- import platform (setting up the warband), so nothing swaps during a game. Only a model that
+-- isn't a member itself can replace one, so two members bumping into each other never swap.
+local FIGURES = {Custom_Model = true, Custom_Assetbundle = true, Figurine_Custom = true}
+
+local function stripScripts(d)
+    d.LuaScript, d.LuaScriptState, d.XmlUI = "", "", ""
+    for _, c in pairs(d.ChildObjects or {}) do stripScripts(c) end
+    for _, st in pairs(d.States or {}) do stripScripts(st) end
+end
+
+-- A model without this script (from another mod, or spawned with "Model scripts: off"): it is
+-- respawned from its own data in the member's place with this script and the member's state,
+-- id included, so the dice stay linked. Its own scripts are removed, as in the Extend UI area.
+local function replaceWith(obj, floor)
+    local d, p, r = obj.getData(), self.getPosition(), self.getRotation()
+    local b = obj.getBounds()
+    local bottom = b.center.y - b.size.y / 2 - obj.getPosition().y
+    stripScripts(d)
+    d.LuaScript = self.getLuaScript()
+    d.LuaScriptState = JSON.encode({v = STATE_VERSION, id = state.id, f = state.f, u = state.u, member = true,
+        activated = state.activated, taken = false, hideAct = state.hideAct, tokens = state.tokens, dice = state.dice})
+    d.Nickname, d.Description, d.Memo, d.Tags = self.getName(), self.getDescription(), self.memo, self.getTags()
+    d.Locked = false
+    local t = d.Transform
+    t.posX, t.posY, t.posZ, t.rotY = p.x, floor - bottom + 0.05, p.z, r.y
+    spawnObjectData({data = d})
+    obj.destruct()
+end
+
 local function trySwap(obj)
-    local other = obj.getTable("state")
-    if type(other) ~= "table" or other.member then return end
-    if other.u and other.u ~= state.u then return end
+    local scripted = obj.hasTag(MODEL_TAG)
+    local other = scripted and obj.getTable("state") or nil
+    if scripted and (type(other) ~= "table" or other.member) then return end
     if not onPlatform() then return end
-    obj.call("adoptMember", {
-        name = self.getName(), desc = self.getDescription(),
-        pos = self.getPosition(), rot = self.getRotation(),
-        state = {f = state.f, u = state.u, activated = state.activated, tokens = state.tokens, dice = state.dice,
-                 hideAct = state.hideAct},
-    })
+    local pos = self.getPosition()
+    local floor = pos.y + geometry().bottom   -- models differ in where their pivot is
+    if scripted then
+        obj.call("adoptMember", {
+            name = self.getName(), desc = self.getDescription(), memo = self.memo, tags = self.getTags(),
+            pos = pos, floor = floor, rot = self.getRotation(),
+            state = {f = state.f, u = state.u, activated = state.activated, tokens = state.tokens, dice = state.dice,
+                     hideAct = state.hideAct},
+        })
+    else
+        replaceWith(obj, floor)
+    end
     state.dice = {}   -- handed over: onDestroy must not unlock them
     saveState()
     self.destruct()
@@ -856,14 +894,15 @@ end
 local function droppedOther(obj)
     local isDie, isToken, isModel = obj.type == "Dice", hasTokenTag(obj), obj.hasTag(MODEL_TAG)
     local mine = isDie and findDie(obj.getGUID())
-    if not (isDie or isToken or (isModel and state.member)) then return end
+    local swaps = state.member and not isToken and (isModel or FIGURES[obj.name])
+    if not (isDie or isToken or swaps) then return end
     local pos = obj.getPosition()
     if not overMe(pos) then
         if mine then unlinkDie(obj, false) end   -- dragged off after pressing L
         return
     end
     if not closestTo(pos, isModel and obj or nil) then return end
-    if isModel then
+    if swaps then
         trySwap(obj)
     elseif isToken then
         addToken(obj)
