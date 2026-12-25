@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 19
+local SPAWNER_VERSION = 20
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -119,6 +119,7 @@ local unitCache    = {}      -- unit file -> decoded entries (for the loaded cat
 local scriptsOn    = true    -- put tts/model.lua into spawned models
 local modelScript  = nil     -- tts/model.lua without comments, fetched on load
 local modelScriptJson = nil  -- the same, as a JSON string (encoded once, spliced into spawn data)
+local updateInfo   = nil     -- version.json when it announces a newer spawner (Settings > Update spawner)
 local listMode     = "units" -- what the console's list column shows: "units", "import", "settings"
 local importText   = ""      -- what was pasted; kept here, the box itself isn't re-rendered
 local extendOn     = false   -- the Extend UI area is shown (and active)
@@ -388,11 +389,11 @@ local function buildXml()
             y = y - 0.5
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "scripts", COL_ROW, scriptsOn and "Model scripts: on" or "Model scripts: off")
             y = y - ROW_H - 0.06
+            if updateInfo then
+                row(cx, y - ROW_H / 2, LIST_W, ROW_H, "update", COL_ROW, "Update spawner to version " .. updateInfo.spawner)
+                y = y - ROW_H - 0.06
+            end
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "reload", COL_ROW, "Reload catalog")
-            y = y - ROW_H - 0.06
-            row(cx, y - ROW_H / 2, LIST_W, ROW_H, "viruscheck", COL_ROW, "Check for pseudovirus")
-            y = y - ROW_H - 0.06
-            row(cx, y - ROW_H / 2, LIST_W, ROW_H, "virus", COL_ROW, "Remove pseudovirus")
         elseif not fe then
             text(cx, y - 0.4, LIST_W, 0.8, "Pick a faction on the left.", 'fontSize="26" alignment="UpperLeft"')
         else
@@ -1088,7 +1089,8 @@ local function applyIndex(text)
     for _, f in ipairs(data.factions) do factionById[f.id] = f end
     buildImportIndex()
     if sel.f and not factionById[sel.f] then sel.f, sel.sub = nil, nil end
-    setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them.")
+    setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them."
+        .. (updateInfo and (" Spawner update available (version " .. updateInfo.spawner .. "): Settings > Update spawner.") or ""))
     -- The model script is fetched with a timestamp: it can change without a catalog update.
     fetch(RAW_BASE .. "tts/model.lua?v=" .. os.time(), function(text)
         if not text then
@@ -1111,45 +1113,51 @@ local function loadIndex(catalogVersion)
     end)
 end
 
--- Replaces this object's script with the published one if version.json announces a newer
--- spawner. Returns true if an update was started.
+-- Replaces this object with the same one running the published script (Settings > Update
+-- spawner), respawned from its own data like the models in the Extend UI area. No script is
+-- edited, and this file must never contain the functions that do that, not even in a comment:
+-- TTS 2.0 stops scripts that spawn or install such code until the host allows it.
 local function selfUpdate(v)
-    if type(v.spawner) ~= "number" or v.spawner <= SPAWNER_VERSION or not v.spawnerUrl then return false end
     setStatus("Updating spawner to version " .. v.spawner .. "...")
     fetch(RAW_BASE .. v.spawnerUrl .. "?v=" .. v.spawner, function(text)
-        -- Guard against an endless reload loop: the new script must itself declare the
-        -- version that version.json announces.
+        -- The new script must itself declare the version that version.json announces, or this
+        -- would offer the same update again and again.
         if not text or not string.find(text, "SPAWNER_VERSION = " .. v.spawner, 1, true) then
             setStatus("Spawner update failed; using version " .. SPAWNER_VERSION .. ".")
-            loadIndex(v.catalog)
             return
         end
-        self.script_state = onSave()
-        self.setLuaScript(text)
-        self.reload()   -- replaces this object; nothing may use `self` after this
+        local data = self.getData()
+        data.LuaScript, data.LuaScriptState = text, onSave()
+        -- Spawned first: nothing of this script runs once its object is gone. The new object
+        -- gets another GUID, which doesn't matter (spawned objects carry the token).
+        spawnObjectData({data = data, position = self.getPosition(), rotation = self.getRotation()})
+        self.destruct()
     end)
-    return true
 end
 
 local function loadCatalog()
     index = nil
-    setStatus("Loading catalog...")
+    setStatus("Loading catalog... If this stays, TTS is asking the host to allow internet access: "
+        .. "click the shield icon at the bottom left and click Allow Always (Allow for This Mod asks again every game).")
     -- version.json is tiny and fetched with a timestamp so a new catalog is seen immediately;
     -- the other files are fetched with the catalog version, so GitHub's cache can serve them.
     fetch(RAW_BASE .. "catalog/version.json?v=" .. os.time(), function(text)
         local ok, v = pcall(JSON.decode, text or "")
         if not ok or type(v) ~= "table" then v = {} end
-        if not selfUpdate(v) then loadIndex(v.catalog) end
+        -- A newer spawner is offered in Settings (selfUpdate), not installed.
+        if type(v.spawner) == "number" and v.spawner > SPAWNER_VERSION and v.spawnerUrl then updateInfo = v end
+        loadIndex(v.catalog)
     end)
 end
+
+-- Console click handlers by action name (ui_click).
+local ACTIONS = {}
 
 -- ============ CONSOLE ACTIONS ============
 local function notBusy()
     if busy then setStatus("Still busy, try again in a moment.") end
     return not busy
 end
-
-local ACTIONS = {}
 
 -- A faction icon opens its unit list; clicking the open one closes it.
 function ACTIONS.faction(fid)
@@ -1253,153 +1261,15 @@ end
 
 function ACTIONS.reload() listMode = "units" loadCatalog() end
 
+function ACTIONS.update()
+    if updateInfo and notBusy() then selfUpdate(updateInfo) end
+end
+
 function ACTIONS.scripts()
     scriptsOn = not scriptsOn
     saveState()
     setStatus(scriptsOn and "New models get the model script (activation, dice, range rings)."
         or "New models spawn without scripts.")
-end
-
--- ============ CHECK / REMOVE PSEUDOVIRUS ============
--- The same code, standalone for any object, is tts/pseudovirus_cleaner.lua (keep both in step).
--- A self-spreading script circulates in TTS mods ("Spawning object", players call it the
--- pseudovirus): it appends itself to every
--- object's script after a load and to everything spawned later, and downloads more code from a
--- web address. It was on all 302 objects of a game in Nov 2026 (its copy on the dice made them
--- drop on number keys). Its block runs from VIRUS_START to VIRUS_END, after 400 spaces of
--- padding. Remove virus cuts every copy out of the Global script and every object's script,
--- also from objects inside containers and attached parts (those are rebuilt from their data,
--- as setLuaScript only reaches the top object). The copies already running stay active until
--- the game is loaded again, so players save and reload right after.
--- The markers are built from pieces so this script never contains them whole (cleaning the
--- spawner itself would otherwise cut its own code).
-local VIRUS_START = "--[[Object base" .. " code]]"
-local VIRUS_END   = "--[[Spawning" .. " object]]"
-
--- Trailing whitespace off, by hand: Lua patterns on big scripts can fail in MoonSharp.
-local function rtrim(s)
-    local n = #s
-    while n > 0 do
-        local c = string.byte(s, n)
-        if c ~= 32 and c ~= 9 and c ~= 10 and c ~= 13 then break end
-        n = n - 1
-    end
-    return string.sub(s, 1, n)
-end
-
--- The script without the virus, or nil if it had none.
-local function withoutVirus(script)
-    if type(script) ~= "string" or not string.find(script, VIRUS_START, 1, true) then return nil end
-    local s = script
-    while true do
-        local a = string.find(s, VIRUS_START, 1, true)
-        if not a then break end
-        local b = string.find(s, VIRUS_END, a, true)
-        local rest = b and string.sub(s, b + #VIRUS_END) or ""
-        s = rtrim(string.sub(s, 1, a - 1)) .. rest
-    end
-    return rtrim(s)
-end
-
--- Cleans the scripts inside object data (contents, attached parts, states; not the object's
--- own) in place; true if anything was cut.
-local function cleanNested(d)
-    local found = false
-    local function each(list)
-        for _, c in pairs(list or {}) do
-            local clean = withoutVirus(c.LuaScript)
-            if clean then c.LuaScript, found = clean, true end
-            if cleanNested(c) then found = true end
-        end
-    end
-    each(d.ContainedObjects)
-    each(d.ChildObjects)
-    each(d.States)
-    return found
-end
-
--- How many scripts carry it: the Global script and objects' own, and objects hiding copies
--- inside (contents, attached parts, states). Changes nothing.
-local function countVirus()
-    local own, inside = 0, 0
-    if withoutVirus(Global.getLuaScript()) then own = own + 1 end
-    for _, o in ipairs(getObjects()) do
-        if withoutVirus(o.getLuaScript()) then own = own + 1 end
-        -- getData returns a copy: cleanNested only looks.
-        if (o.getQuantity() > 0 or #(o.getAttachments() or {}) > 0) and cleanNested(o.getData()) then
-            inside = inside + 1
-        end
-    end
-    return own, inside
-end
-
-function ACTIONS.viruscheck()
-    if not notBusy() then return end
-    local own, inside = countVirus()
-    if own + inside == 0 then
-        setStatus("No pseudovirus in this game.")
-    else
-        setStatus("Pseudovirus found: " .. own .. " script(s)" .. (inside > 0 and (", and inside "
-            .. inside .. " bag(s) or model(s)") or "") .. ". Press Remove pseudovirus to remove it.")
-    end
-end
-
-function ACTIONS.virus()
-    if not notBusy() then return end
-    local cleaned = 0
-    local g = withoutVirus(Global.getLuaScript())
-    if g then Global.setLuaScript(g) cleaned = cleaned + 1 end
-    busy = true
-    -- getObjects, not getAllObjects: only it includes hand zones, and the virus infects those
-    -- too (an infected game had all 15; their running copies re-infected everything spawned).
-    -- First every object's own script, in one go: the copies already running infect whatever
-    -- spawns, but they copy themselves from their own object's script text, so once all texts
-    -- are clean, the rebuilt objects below can't catch it again.
-    local objects = getObjects()
-    for _, o in ipairs(objects) do
-        local own = withoutVirus(o.getLuaScript())
-        if own then
-            o.setLuaScript(own)
-            cleaned = cleaned + 1
-        end
-    end
-    -- Then containers and objects with attached parts, which can hide copies inside. They are
-    -- rebuilt from their cleaned data, but only when something inside is infected: rebuilding
-    -- a model destroys it, which unlinks its dice.
-    for _, o in ipairs(objects) do
-        if o.getQuantity() > 0 or #(o.getAttachments() or {}) > 0 then
-            queue[#queue + 1] = function()
-                if o == nil then return end
-                local d = o.getData()
-                if not cleanNested(d) then return end
-                cleaned = cleaned + 1
-                local pos, rot = o.getPosition(), o.getRotation()
-                o.destruct()
-                -- Spawned a frame later, so its GUID (kept in d) is free again and it gets it
-                -- back: other table scripts may look the bag up by GUID.
-                Wait.frames(function()
-                    spawnObjectData({data = d, position = pos, rotation = rot})
-                end, 1)
-            end
-        end
-    end
-    flushQueue(function()
-        -- A second sweep: an object that loaded just before the click runs the virus's
-        -- "infect everything one second after loading" step afterwards (seen in testing).
-        Wait.time(function()
-            for _, o in ipairs(getObjects()) do
-                local own = withoutVirus(o.getLuaScript())
-                if own then
-                    o.setLuaScript(own)
-                    cleaned = cleaned + 1
-                end
-            end
-            busy = false
-            setStatus(cleaned == 0 and "No pseudovirus in this game."
-                or ("Removed the pseudovirus from " .. cleaned .. " script(s). Save the game now and load it again: "
-                    .. "the copies already running stay active until then."))
-        end, 2)
-    end)
 end
 
 -- XML clicks: the element's id is "<action>" or "<action>:<arg>".
@@ -1420,8 +1290,7 @@ end
 --   Apply script:  remove all scripts, then give each the TC model script with the picked faction
 --   Remove scripts: remove all scripts
 -- Each model is respawned from its own data with every script and UI stripped, the model, its
--- attached parts and its states alike (setLuaScript would only replace the top object's
--- script; source mods often script attached parts too). So a model that already ran the model
+-- attached parts and its states alike (source mods often script attached parts too). So a model that already ran the model
 -- script starts fresh (new id; destroying the old one releases its dice).
 local function inExtendArea(pos)
     local l, s = self.positionToLocal(pos), self.getScale()

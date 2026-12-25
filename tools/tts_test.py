@@ -10,7 +10,9 @@ Run it after every change to the model script; it needs a loaded game (any table
 nothing else.
 
 Scenarios: load (id, tags, base guess), activation icon per faction (shared asset names),
-token height stable while lifted / tilted / redrawn, Set base size, dice link / 1-6 / 0,
+token height stable while lifted / tilted / redrawn, Set base size, dice link (a die with a
+foreign script gets ours) / 1-6 / 0, dice attached while the model is carried and real again
+after, a model saved while carried,
 Ready all through the TCUIOperative interface, copies get a new id, swap on the platform
 and not off it.
 """
@@ -87,6 +89,15 @@ return o.getGUID()"""
     return lua(code)
 
 
+def check_no_script_editing():
+    """TTS 2.0 stops scripts that spawn or install code which could edit scripts, so what the
+    players get must not contain such code, comments included."""
+    for name in ("model.lua", "spawner.lua"):
+        text = (ROOT / "tts" / name).read_text(encoding="utf-8")
+        found = [w for w in ("setLuaScript", "script_code") if w in text]
+        check(f"safety: {name} edits no scripts", not found, found)
+
+
 def model_state(guid):
     return lua(f"return getObjectFromGUID('{guid}').getTable('state')")
 
@@ -115,7 +126,56 @@ def main():
     sys.exit(1 if failed else 0)
 
 
+def carry_tests(a, die):
+    """The model is carried (events simulated): its die (showing 3) is attached, without a hitbox,
+    and a real die in its place again after the drop."""
+    offset = f"""local m, d = getObjectFromGUID('{a}'), getObjectFromGUID('{die}')
+local p = m.positionToLocal(d.getPosition()) return {{p.x, p.y, p.z}}"""
+    before = lua(offset)
+    lua("onPickUp('White') return 0", guid=a)
+    time.sleep(0.3)
+    d = lua(f"""local o = getObjectFromGUID('{a}')
+return {{n = #o.getAttachments(), gone = getObjectFromGUID('{die}') == nil, h = o.getBounds().size.y}}""")
+    check("carry: die attached, no hitbox", d["n"] == 1 and d["gone"] and d["h"] < 1, d)
+    # The model as it is now stands for one saved or bagged while carried (spawned below).
+    lua(f"tcmTestData = getObjectFromGUID('{a}').getData() return 0")
+    lua(f"""local o = getObjectFromGUID('{a}') local p = o.getPosition()
+o.setPosition({{p.x + 1, p.y + 1.5, p.z + 1}}) o.setRotation({{0, 90, 0}}) onObjectDrop('White', o) return 0""", guid=a)
+    time.sleep(2)
+    d = lua(f"""local o, d = getObjectFromGUID('{a}'), getObjectFromGUID('{die}')
+return {{left = #o.getAttachments(), real = d ~= nil, locked = d and d.getLock(), value = d and d.getValue(),
+memo = d and d.memo == o.getTable('state').id, hit = d and d.getBounds().size.y or 0}}""")
+    check("carry: real, locked, linked die again, same number", d["left"] == 0 and d["real"] and d["locked"]
+          and d["value"] == 3 and d["memo"] and d["hit"] > 0.5, d)
+    after = lua(offset)
+    check("carry: die in its place", max(abs(x - y) for x, y in zip(before, after)) < 0.15, (before, after))
+    # Q/E on the standing model, tapped twice (the turn itself done by script): one move, the
+    # die turns with it and ends real, in its place.
+    for yaw in (135, 180):
+        lua(f"onRotate({yaw}, 0, 'White', 90, 0) self.setRotationSmooth({{0, {yaw}, 0}}, false, false) return 0", guid=a)
+    time.sleep(0.1)
+    turning = lua(f"return #getObjectFromGUID('{a}').getAttachments()")
+    time.sleep(2)
+    d = lua(f"""local o, d = getObjectFromGUID('{a}'), getObjectFromGUID('{die}')
+return {{left = #o.getAttachments(), yaw = math.floor(o.getRotation().y + 0.5), locked = d and d.getLock(), value = d and d.getValue(),
+frozen = o.getComponent('Rigidbody').get('freezeRotation')}}""")
+    check("rotate: die turns with the standing model, real again after", turning == 1
+          and d == {"left": 0, "yaw": 180, "locked": True, "value": 3, "frozen": True}, (turning, d))
+    after = lua(offset)
+    check("rotate: die in its place", max(abs(x - y) for x, y in zip(before, after)) < 0.15, (before, after))
+    copy = lua("return spawnObjectData({data = tcmTestData, position = {6, 2, -2}}).getGUID()")
+    time.sleep(2.5)
+    d = lua(f"""local o = getObjectFromGUID('{copy}') local st = o.getTable('state')
+local die = st.dice[1] and getObjectFromGUID(st.dice[1])
+return {{left = #o.getAttachments(), n = #st.dice, own = die ~= nil and die.memo == st.id,
+newid = st.id ~= getObjectFromGUID('{a}').getTable('state').id}}""")
+    check("carry: model loaded with attached dice gets them back as its own",
+          d == {"left": 0, "n": 1, "own": True, "newid": True}, d)
+    lua(f"getObjectFromGUID('{copy}').destruct() return 0")
+
+
 def run():
+    check_no_script_editing()
     # --- load -------------------------------------------------------------------------
     a = spawn_model(-6, -6, {"f": "new-antioch"})
     b = spawn_model(-3, -6, {"f": "trench-pilgrims"})
@@ -158,31 +218,37 @@ o.setPositionSmooth({{p.x, p.y + 3, p.z}}) o.setRotation({{35, 0, 25}}) o.call('
     check("base size: height follows (50 mm = 2.5\")", abs(h3 - (bottom + 2.5 + 1.0 + 0.4)) < 0.05, f"{h3:.2f}")
 
     # --- dice -------------------------------------------------------------------------
+    # A die with someone else's script: linking replaces it with ours, the GUID stays.
     die = lua(f"""local p = getObjectFromGUID('{a}').getPosition()
--- Another script already on the die (Nov 2026: a game infected with the self-spreading
--- "Spawning object" script had it on every die): linking must still give it ours.
-local d = spawnObject({{type = 'Die_6', position = {{p.x, p.y + 1, p.z}}}})
-d.setLuaScript('FOREIGN_SCRIPT = 1')
-return d.getGUID()""")
+return spawnObjectData({{data = {{Name = 'Die_6', Tags = {{'TCM_Test'}},
+  Transform = {{posX = p.x, posY = p.y + 1, posZ = p.z, rotX = 0, rotY = 0, rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1}},
+  LuaScript = 'foreign = true'}}}}).getGUID()""")
     time.sleep(1.5)
     lua(f"onObjectDrop('White', getObjectFromGUID('{die}')) return 0", guid=a)
-    time.sleep(3)   # the die gets its script (reload) and is placed
+    time.sleep(1)
     sa = model_state(a)
     d = lua(f"""local d = getObjectFromGUID('{die}')
 return {{memo = d.memo, tag = d.hasTag('TCM_Die'), locked = d.getLock(),
-        script = string.find(d.getLuaScript(), 'TC Miniatures die marker v2', 1, true) ~= nil
-           and not string.find(d.getLuaScript(), 'FOREIGN_SCRIPT', 1, true)}}""")
+ours = d.getVar('TCM_DIE') ~= nil and d.getVar('foreign') == nil}}""")
+    check("dice: our script replaces the die's own", d["ours"], d)
     check("dice: linked", die in sa.get("dice", []), sa.get("dice"))
     check("dice: memo is the model's id (not its GUID)", d["memo"] == sa["id"], d["memo"])
-    check("dice: tagged, locked, script v2", d["tag"] and d["locked"] and d["script"], d)
-    lua("onNumberTyped('White', 5) return 0", guid=die)
-    time.sleep(1.5)
-    check("dice: 5 turns it to 5", lua(f"return getObjectFromGUID('{die}').getValue()") == 5)
-    lua("onNumberTyped('White', 0) return 0", guid=die)
+    check("dice: tagged and locked", d["tag"] and d["locked"], d)
+    home = lua(f"local p = getObjectFromGUID('{die}').getPosition() return {{p.x, p.y, p.z}}")
+    ok = True
+    for n in (5, 2, 6, 1, 3):
+        lua(f"return onNumberTyped('White', {n})", guid=die)
+        time.sleep(0.8)
+        d = lua(f"""local d = getObjectFromGUID('{die}') local p = d.getPosition()
+return {{locked = d.getLock(), value = d.getValue(), pos = {{p.x, p.y, p.z}}}}""")
+        moved = max(abs(x - y) for x, y in zip(d["pos"], home))
+        ok = ok and d["locked"] and d["value"] == n and moved < 0.05
+    check("dice: 1-6 turn it in place, still locked", ok, d)
+    carry_tests(a, die)
+    lua("return onNumberTyped('White', 0)", guid=die)
     time.sleep(1.5)
     d = lua(f"local d = getObjectFromGUID('{die}') return {{memo = d.memo, locked = d.getLock()}}")
-    check("dice: 0 releases it", d == {"memo": "", "locked": False} and die not in model_state(a).get("dice", []), d)
-    lua(f"getObjectFromGUID('{die}').addTag('TCM_Test') return 0")
+    check("dice: 0 takes it off its model", d == {"memo": "", "locked": False} and die not in model_state(a).get("dice", []), d)
 
     # --- Ready all through the TCUIOperative interface (as a scoreboard does it) ------
     for g in (a, b):
@@ -197,6 +263,12 @@ end end return 0""")
     time.sleep(0.5)
     sa, sb = model_state(a), model_state(b)
     check("ready all: both ready", not sa["activated"] and not sb["activated"])
+    lua(f"getObjectFromGUID('{b}').setRotation({{0, 100, 0}}) return 0")
+    time.sleep(0.3)
+    lua(f"getObjectFromGUID('{b}').call('loadPosition') return 0")
+    time.sleep(1.5)
+    r = lua(f"return {{now = getObjectFromGUID('{b}').getRotation().y, saved = getObjectFromGUID('{b}').getTable('state').savePos.rotation.y}}")
+    check("load position: the full turn back", abs((r["now"] - r["saved"] + 180) % 360 - 180) < 1, r)
     check("ready all: positions saved", sa.get("savePos") is not None and sb.get("savePos") is not None)
     icons = lua(f"""local r = {{}}
 for _, g in ipairs({{'{a}', '{b}'}}) do r[#r + 1] = string.match(getObjectFromGUID(g).UI.getXml(), 'image="(act_[^"]+)"') end

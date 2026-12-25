@@ -30,7 +30,8 @@
 -- half updated.
 --
 -- Why dice are locked: locked objects ignore physics, so they can't drift, fall or be pushed.
--- Earlier attempts with gravity switched off, attachments or UI dice all failed (see CLAUDE.md).
+-- While the model moves they are attached to it (see CARRYING DICE).
+-- Earlier attempts with gravity switched off or UI dice failed (see CLAUDE.md).
 --
 -- Ideas and faction icons from the legacy UI extender; stabilisation from Pyromaniacal's
 -- Stabilized Bases (MIT).
@@ -39,6 +40,7 @@ local STATE_VERSION = 2
 
 local MODEL_TAG     = "TCM_Model"
 local COMPAT_TAG    = "TCUIOperative"   -- tag of TC UI extender models (other scripts look for it)
+local DIE_MARKER    = "TC Miniatures die marker"   -- in DIE_SCRIPT, to recognise our dice
 local DIE_TAG       = "TCM_Die"         -- dice linked to a model; their memo is the model's id
 local PLATFORM_NAME = "TC spawn platform"
 local TOKEN_TAGS    = {"TCUITokenSimple", "TCUITokenEquipment"}
@@ -65,7 +67,8 @@ local ARC_STEP     = 40     -- degrees between neighbours on a half circle
 local DICE_RADIUS  = 1.25   -- inches from the token's centre to a die's centre (fits 1" dice)
 local DICE_SPACING = 0.95   -- inches: dice centres at least this far apart
 local TOKEN_RADIUS = 0.85   -- inches from the token's centre to an image token's centre
-local FOLLOW_MIN   = 30     -- frames dice follow at least after a move starts
+local LAND_WAIT    = 10     -- frames after a drop before "resting" can be trusted
+local TURN_WAIT    = 30     -- the same after Q/E: long enough that tapping it is one move
 
 local RANGE_STEPS  = 64     -- points per range ring
 
@@ -106,7 +109,8 @@ state = {v = STATE_VERSION, id = nil, idGuid = nil, f = nil, u = nil, member = f
 
 local picking = false     -- "Set base size" is open (not saved)
 local typedBuffer, activeRange = "", 0
-local following, followFrames = false, 0
+local carrying = false    -- the dice are attached to the model (it is held, falling or moving)
+local carry = {}          -- while carrying: geo, yaw (the model's) and rot (die GUID -> rotation)
 
 local function saveState() self.script_state = JSON.encode(state) end
 
@@ -142,6 +146,8 @@ function stabilize()
     if rb then rb.set("freezeRotation", true) end
 end
 
+-- Also needed before any smooth turn: frozen, a 45 degree turn ended at 35 (measured on a
+-- figurine, Dec 2026). land() freezes the model again once it rests.
 function destabilize()
     local rb = self.getComponent("Rigidbody")
     if rb then rb.set("freezeRotation", false) end
@@ -161,6 +167,7 @@ end
 -- The stored measurement, or a live one (not stored) until the model has rested once.
 local function geometry()
     if state.geo then return state.geo end
+    if carrying and carry.geo then return carry.geo end   -- attached dice would count as the model
     local g = measure()
     if self.resting and not self.held_by_color then
         state.geo = g
@@ -349,6 +356,7 @@ end
 -- Puts every linked die in its place (instantly: they're locked, so no physics is involved)
 -- and forgets dice that no longer exist.
 local function placeDice()
+    if carrying then return end   -- attached: they move with the model
     local live, objs = {}, {}
     for _, g in ipairs(state.dice) do
         local o = getObjectFromGUID(g)
@@ -378,31 +386,95 @@ local function changed()
     Wait.frames(function() safe("update", update) end, 1)
 end
 
--- While the model is held, falling or moved by "Load position", its dice are placed above
--- it every frame (and for at least FOLLOW_MIN frames after a move starts).
-local function followStep()
-    if self == nil then
-        following = false
-        return
+-- ============ CARRYING DICE ============
+-- While the model moves (held, falling, "Load position"), its dice are attached to it, so TTS
+-- itself moves them and nothing runs per frame. Once it rests they are detached and are real,
+-- locked dice again. An attached die is stored inside the model with its GUID, memo, tags and
+-- script and comes back with all of them (about 8 ms per die to attach, 5 to detach). Needs
+-- TTS 2.0 release 11 (Dec 2026): before, models with attached parts rose endlessly when held.
+local function isDieAttachment(a)
+    for _, t in ipairs(a.tags or {}) do
+        if t == DIE_TAG then return true end
     end
-    followFrames = followFrames - 1
-    placeDice()
-    if self.held_by_color ~= nil or not self.resting or followFrames > 0 then
-        Wait.frames(function() safe("follow", followStep) end, 1)
-    else
-        following = false
-        saveState()
+    return false
+end
+
+-- Attached dice bring their hitbox along: the model would ride up on walls the dice touch.
+-- Off while carried; a detached die is a new object with its hitbox back.
+local function hitboxesOff()
+    for _, child in ipairs(self.getChildren()) do
+        if string.find(child.name, "Die_", 1, true) or string.find(child.name, "Custom_Dice", 1, true) then
+            for _, c in ipairs(child.getComponents()) do
+                if string.find(c.name, "Collider", 1, true) then c.set("enabled", false) end
+            end
+        end
     end
 end
 
-local function startFollowing()
-    followFrames = FOLLOW_MIN
-    if following or #state.dice == 0 then return end
-    following = true
-    Wait.frames(function() safe("follow", followStep) end, 1)
+local function carryDice()
+    if carrying or #state.dice == 0 then return end
+    carry = {geo = geometry(), yaw = self.getRotation().y, rot = {}}
+    placeDice()   -- the model may have been turned since they were last placed
+    for _, g in ipairs(state.dice) do
+        local die = getObjectFromGUID(g)
+        if die then
+            carry.rot[g] = die.getRotation()
+            self.addAttachment(die)
+        end
+    end
+    carrying = true
+    safe("hitboxes", hitboxesOff)
 end
 
--- Script put on linked dice. Number keys over a die go to the die's own script first, and
+-- Attached dice become real dice again. They keep the turn the model made, but not its tilt
+-- (on a slope), so they always show their number. The sculpt is an attachment too, so only
+-- dice are taken off, last first (removing one shifts the later indices).
+local function detachDice()
+    local list = self.getAttachments() or {}
+    local turned = self.getRotation().y - (carry.yaw or 0)
+    carrying = false
+    for i = #list, 1, -1 do
+        local a = list[i]
+        if isDieAttachment(a) then
+            local die = self.removeAttachment(a.index)
+            local known, g = findDie(a.guid), die.getGUID()
+            if known then state.dice[known] = g else table.insert(state.dice, 1, g) end
+            die.memo = state.id
+            die.setLock(true)
+            local r = carry.rot and carry.rot[a.guid]
+            if r then die.setRotation({r.x, r.y + turned, r.z}) end
+        end
+    end
+    carry = {}
+end
+
+-- After a move: once the model rests, freeze its rotation again, take the dice off it and put
+-- them in their places. Only the latest call counts, so several moves in a row (Q/E tapped)
+-- end in one landing. Picked up again before that, the next drop does it.
+local landing = 0
+local function land(wait)
+    landing = landing + 1
+    local mine = landing
+    local function landed()
+        safe("land", function()
+            if self == nil or mine ~= landing or self.held_by_color ~= nil then return end
+            stabilize()
+            if carrying or #state.dice > 0 then
+                detachDice()
+                changed()
+            end
+        end)
+    end
+    Wait.frames(function()
+        Wait.condition(landed, function()
+            return self == nil or mine ~= landing or self.held_by_color ~= nil
+                or (self.resting and not self.isSmoothMoving())
+        end, 5, landed)
+    end, wait or LAND_WAIT)
+end
+
+-- ============ LINKING DICE ============
+-- Script of linked dice. Number keys over a die go to the die's own script first, and
 -- returning true there stops TTS's own handling (catching them in the model's
 -- onObjectNumberTyped did not: TTS still lifted and dropped the die). The die's memo is its
 -- model's id; without one (taken off again) the die behaves normally.
@@ -445,24 +517,29 @@ end
 ]]
 
 local function addDie(die)
+    die.memo = state.id
+    if not die.hasTag(DIE_TAG) then die.addTag(DIE_TAG) end
     if not findDie(die.getGUID()) then state.dice[#state.dice + 1] = die.getGUID() end
     die.setLock(true)
     changed()
 end
 
--- A die gets this model's id in its memo, the die tag and DIE_SCRIPT, which replaces whatever
--- script it had (a new script only runs after a reload; the GUID stays). Always, no checks:
--- without ours, TTS's default number handling drops the die on 1-6. (Nov 2026: a game
--- infected with the self-spreading "Spawning object" script had it on every die, and dice
--- linked without ours fell down on every key.) Runs once per link (a drop), not on load.
+-- A die without DIE_SCRIPT is replaced by the same die with it (in place of whatever script it
+-- had): rebuilt from its own data, a frame after the old one is gone so it keeps its GUID.
+-- Not by editing the die's script: TTS 2.0 stops scripts installed on many objects (this one)
+-- that edit scripts, but spawning an object whose script edits none is fine. This script must
+-- therefore never contain the function that sets an object's script.
 local function linkDie(die)
-    die.memo = state.id
-    if not die.hasTag(DIE_TAG) then die.addTag(DIE_TAG) end
-    die.setLuaScript(DIE_SCRIPT)
-    local fresh = die.reload()
-    Wait.condition(function()
-        if fresh ~= nil and self ~= nil then safe("link die", addDie, fresh) end
-    end, function() return fresh == nil or not fresh.spawning end, 5)
+    if string.find(die.getLuaScript() or "", DIE_MARKER, 1, true) then
+        addDie(die)
+        return
+    end
+    local data = die.getData()
+    data.LuaScript, data.LuaScriptState, data.Locked = DIE_SCRIPT, "", true
+    die.destruct()
+    Wait.frames(function()
+        spawnObjectData({data = data, callback_function = function(fresh) safe("link die", addDie, fresh) end})
+    end, 1)
 end
 
 -- The die becomes a normal die again; with putDown, beside the model on the table.
@@ -609,8 +686,42 @@ function commitTypedNumber(params)
     end)
 end
 
+-- The linked die the player is pointing at, or nil. Where a die is in front of its model, TTS
+-- says the model is hovered and gives it the key: it prefers unlocked objects over locked ones
+-- (tested Dec 2026). The pointer position is still the point on the die, so that decides.
+local function pointedDie(player_color)
+    local w = Player[player_color].getPointerPosition()
+    for _, g in ipairs(carrying and {} or state.dice) do
+        local die = getObjectFromGUID(g)
+        if die then
+            local b = die.getBounds()
+            local c, s = b.center, b.size
+            if math.abs(w.x - c.x) <= s.x / 2 + 0.05 and math.abs(w.y - c.y) <= s.y / 2 + 0.05
+                and math.abs(w.z - c.z) <= s.z / 2 + 0.05 then return die end
+        end
+    end
+    return nil
+end
+
+-- What the die's own script does with a key: 0 takes it off, 1-6 turn it in place.
+local function keyOnDie(die, number)
+    if number == 0 then
+        unlinkDie(die, true)
+        return
+    end
+    for _, rv in ipairs(die.getRotationValues() or {}) do
+        if tostring(rv.value) == tostring(number) then die.setRotationSmooth(rv.rotation, false, false) end
+    end
+end
+
 -- Number keys over the model: collect up to two digits, then draw after a short pause.
 function onNumberTyped(player_color, number)
+    local die = nil
+    if #state.dice > 0 then safe("pointer", function() die = pointedDie(player_color) end) end
+    if die then
+        safe("die key", keyOnDie, die, number)
+        return true
+    end
     Timer.destroy("tcm_range_" .. self.getGUID())
     typedBuffer = string.sub(typedBuffer .. tostring(number), -2)
     Timer.create({
@@ -631,9 +742,11 @@ end
 
 function loadPosition()
     if not state.savePos then return end
+    destabilize()
+    carryDice()
     self.setPositionSmooth(state.savePos.position)
     self.setRotationSmooth(state.savePos.rotation)
-    startFollowing()
+    land()
 end
 
 -- ============ CALLS FROM THE SPAWNER ============
@@ -662,17 +775,22 @@ function adoptMember(params)
         -- is taken off (see the drop handler).
         state.activated, state.taken, state.tokens = p.activated, false, p.tokens or {}
         state.hideAct = p.hideAct
+        detachDice()   -- its own dice, if it was just dropped with some; they stay on it
+        local own = state.dice
         state.dice = p.dice or {}
+        for _, g in ipairs(own) do state.dice[#state.dice + 1] = g end
         self.setName(params.name)
         self.setDescription(params.desc)
-        self.setPositionSmooth(params.pos, false, true)
-        self.setRotationSmooth(params.rot, false, true)
         for _, g in ipairs(state.dice) do
             local o = getObjectFromGUID(g)
             if o then o.memo = state.id end   -- the dice now belong to this model's id
         end
+        destabilize()
+        carryDice()
+        self.setPositionSmooth(params.pos, false, true)
+        self.setRotationSmooth(params.rot, false, true)
         changed()
-        startFollowing()   -- carries the dice to the new place
+        land()
     end)
 end
 
@@ -701,7 +819,19 @@ end
 function onPickUp()
     safe("pick up", function()
         destabilize()
-        startFollowing()
+        carryDice()
+    end)
+end
+
+-- Q/E (or flip) on a standing model. Its rotation is frozen so it can't tip over, which also
+-- cuts the turn short (see destabilize), so that's lifted until it has turned; the dice turn with it. While
+-- the model is held both are already so, and the drop ends it.
+function onRotate()
+    safe("rotate", function()
+        if self.held_by_color ~= nil then return end
+        destabilize()
+        carryDice()
+        land(TURN_WAIT)
     end)
 end
 
@@ -709,7 +839,7 @@ end
 -- platform show the activation token.
 local function droppedSelf()
     Wait.frames(function() safe("stabilize", stabilize) end, 10)
-    startFollowing()   -- keeps the dice with the model while it falls
+    land()
     Wait.time(function()
         safe("taken", function()
             if self == nil then return end
@@ -737,7 +867,9 @@ local function droppedOther(obj)
         trySwap(obj)
     elseif isToken then
         addToken(obj)
-    elseif not mine then
+    elseif mine then
+        addDie(obj)   -- unlocked with L and put back: locked in its place again
+    else
         linkDie(obj)
     end
 end
@@ -788,9 +920,20 @@ local function settle()
         state.idGuid = self.getGUID()
     end
 
+    -- Saved, or put into a bag, while carried: the dice are still attached. Taken off now, or
+    -- when the model is put down if a player is holding it (just taken out of the bag).
+    for _, a in ipairs(self.getAttachments() or {}) do
+        if isDieAttachment(a) then carrying = true end
+    end
+    if carrying and self.held_by_color ~= nil then
+        safe("hitboxes", hitboxesOff)
+    elseif carrying then
+        detachDice()
+    end
+
     -- Saved dice that still exist under their GUID keep their place. Only if one is missing
     -- (TTS changed its GUID) are the dice found by their tag and this model's id.
-    if #state.dice > 0 then
+    if #state.dice > 0 and not carrying then
         local dice, seen, missing = {}, {}, false
         for _, g in ipairs(state.dice) do
             local o = getObjectFromGUID(g)

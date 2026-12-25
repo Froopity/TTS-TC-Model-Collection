@@ -8,7 +8,8 @@ local tts/spawner.lua pointed at it, so it tests the local catalog and scripts b
 is pushed. Checks: catalog load, spawning a unit (platform, label, models with tag, memo,
 stripped model script, faction), reload keeps the unit, clicking it again removes it, warband
 import (legacy/example-export-new-antioch.json), the Extend UI area, and Clear all (skipped if
-other spawned objects are on the table: Clear all removes every spawned object). Removes
+other spawned objects are on the table: Clear all removes every spawned object), and Update
+spawner (an older version replaces itself). Removes
 everything it made unless --keep is given.
 """
 
@@ -103,8 +104,8 @@ def main():
     if string.find(o.getLuaScript() or '', '--[[Object base' .. ' code]]', 1, true) then n = n + 1 end
 end return n""")
     if infected:
-        print(f"STOP: {infected} object(s) carry the 'Spawning object' virus. Remove it (spawner Settings > "
-              "Remove virus), save and load the game again, then rerun this test.")
+        print(f"STOP: {infected} object(s) carry the 'Spawning object' virus. Clean it (TTS 2.0: chat > "
+              "Permissions > Clean Script), save and load the game again, then rerun this test.")
         sys.exit(1)
     others = t.lua("local n = 0 for _, o in ipairs(getAllObjects()) do if o.hasTag('TCM_Spawned') then n = n + 1 end end return n")
     hub = None
@@ -172,7 +173,9 @@ end return r""")
     t.check("spawn: model faction set", m.get("f") == UNIT[0], m)
 
     # --- reload keeps the unit; clicking again removes it -----------------------------------
-    t.lua(f"getObjectFromGUID('{hub}').reload() return 0")
+    # TTS 2.0 stops a script reloading an object whose code can edit scripts (the spawner's
+    # can), so the hub runs its onLoad again with its saved state instead (what a load does).
+    t.lua("onLoad(self.script_state) return 0", guid=hub)
     time.sleep(1)
     wait_for(lambda: "loaded" in status(), timeout=30)
     red = t.lua(f"""local x = getObjectFromGUID('{hub}').UI.getXml()
@@ -257,53 +260,6 @@ end return {}""") or {}
     t.lua("ui_click(nil, nil, 'extendapply') return 0", guid=hub)   # Clear all below checks it stays
     time.sleep(3)
 
-    # --- Remove virus --------------------------------------------------------------------------
-    # Stand-ins with a fake copy of the self-spreading "Spawning object" script (only its start
-    # and end markers matter): a block whose own code must stay, and a bag holding an infected
-    # object. Remove virus cleans every object in the game, so this also cleans a real infection.
-    fake = ("string.rep(' ', 400) .. '--[[Object base' .. ' code]] FAKE_VIRUS = 1 --[[Spawning' .. ' object]]' "
-            ".. string.char(10, 10)")
-    bag_guid = t.lua(f"""local p = getObjectFromGUID('{hub}').getPosition()
-spawnObjectData({{data = {{Name = 'BlockSquare', Nickname = 'Virus test block', Tags = {{'TCM_Test'}},
-    Transform = {{posX = p.x - 4, posY = p.y + 1, posZ = p.z - 8, rotX = 0, rotY = 0, rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1}},
-    LuaScript = 'KEEP_ME = 1' .. {fake}}}}})
-local bag = spawnObjectData({{data = {{Name = 'Bag', Nickname = 'Virus test bag', Tags = {{'TCM_Test'}},
-    Transform = {{posX = p.x - 7, posY = p.y + 1, posZ = p.z - 8, rotX = 0, rotY = 0, rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1}},
-    ContainedObjects = {{{{Name = 'BlockSquare', Nickname = 'Virus test inside',
-        Transform = {{posX = 0, posY = 0, posZ = 0, rotX = 0, rotY = 0, rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1}},
-        LuaScript = 'INSIDE = 1' .. {fake}}}}}}}}})
-return bag.getGUID()""")
-    time.sleep(2)
-    # Wait.frames: the cleanup takes seconds on a big table, longer than the bridge waits for a reply.
-    t.lua("ui_click(nil, nil, 'settings') ui_click(nil, nil, 'viruscheck') return 0", guid=hub)
-    found = wait_for(lambda: "Pseudovirus found" in status() and status(), timeout=20) or status()
-    t.check("virus: Check counts the block and the bag", "2 script(s)" not in found and "1 script(s)" in found
-            and "inside 1 bag" in found, found[:160])
-    t.lua("Wait.frames(function() ui_click(nil, nil, 'virus') end, 1) return 0", guid=hub)
-    wait_for(lambda: "Removed the pseudovirus" in status() or "No pseudovirus" in status(), timeout=60)
-    time.sleep(1)
-    v = t.lua("""local r = {}
-for _, o in ipairs(getAllObjects()) do
-    if o.getName() == 'Virus test block' then r.block = o.getLuaScript() end
-    if o.getName() == 'Virus test bag' then
-        local d = o.getData()
-        r.inside = d.ContainedObjects and d.ContainedObjects[1] and d.ContainedObjects[1].LuaScript
-        r.bagGuid = o.getGUID()
-    end
-end
-local n = 0
-for _, o in ipairs(getAllObjects()) do
-    if string.find(o.getLuaScript() or '', '--[[Object base' .. ' code]]', 1, true) then n = n + 1 end
-end
-r.left = n
-return r""")
-    t.check("virus: removed, the object's own code kept", v.get("block") == "KEEP_ME = 1", v.get("block"))
-    t.check("virus: removed from an object inside a bag", v.get("inside") == "INSIDE = 1", v.get("inside"))
-    t.check("virus: the rebuilt bag keeps its GUID", v.get("bagGuid") == bag_guid, (bag_guid, v.get("bagGuid")))
-    t.check("virus: no copy left on the table", v.get("left") == 0, v.get("left"))
-    print("     (" + status()[:160].replace("\n", " ") + ")")
-    t.lua("ui_click(nil, nil, 'settings') return 0", guid=hub)
-
     # --- Clear all ----------------------------------------------------------------------------
     if may_clear:
         t.lua("ui_click(nil, nil, 'clear') return 0", guid=hub)
@@ -315,6 +271,27 @@ return r""")
         t.check("clear all: the Extend model (not spawned) stays", kept)
     else:
         print("SKIP clear all: other spawned objects are on the table")
+
+    # --- Settings > Update spawner --------------------------------------------------------------
+    # A second hub pretending to be an older version replaces itself with the published script.
+    version = json.loads((ROOT / "catalog" / "version.json").read_text(encoding="utf-8"))["spawner"]
+    current = f"SPAWNER_VERSION = {version}"
+    t.check("update: version.json announces the local spawner's version", current in script, version)
+    old = t.lua(f"""local d = getObjectFromGUID('{hub}').getData()
+d.GUID, d.LuaScriptState, d.Nickname = nil, '', 'TC update test'
+d.LuaScript = {t.long_string(script.replace(current, "SPAWNER_VERSION = 1"))}
+return spawnObjectData({{data = d, position = {{0, 2, 6}}}}).getGUID()""")
+    offered = wait_for(lambda: t.lua(f"""local o = getObjectFromGUID('{old}')
+if not o then return false end
+return string.find(o.UI.getXml(), 'Spawner update available', 1, true) ~= nil"""), timeout=20)
+    t.check("update: offered, not installed by itself", bool(offered))
+    token = t.lua(f"return JSON.decode(getObjectFromGUID('{old}').script_state).token")
+    t.lua("ui_click(nil, nil, 'update') return 0", guid=old)
+    new = wait_for(lambda: t.lua(f"""local n, r = 0, nil
+for _, o in ipairs(getObjects()) do if o.getName() == 'TC update test' then n, r = n + 1, o end end
+if n ~= 1 or not string.find(r.getLuaScript(), '{current}', 1, true) then return false end
+return JSON.decode(r.script_state).token"""), timeout=20)
+    t.check("update: replaced by the new version, same token", new == token, (new, token))
     return hub
 
 
