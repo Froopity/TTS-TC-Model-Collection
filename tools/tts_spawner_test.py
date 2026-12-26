@@ -220,7 +220,7 @@ end""")
             mem["member"] and mem["name"].startswith("[b]") and len(mem["desc"]) > 10, mem)
 
     # Homebrew (Synod of Strategic Prophecy): every model id of it finds a model of its own
-    # units, and the import-only faction stays out of the console's menu.
+    # units; the faction is in the console's menu only when turned on in Settings.
     code, members = warband_code("example-export-synod.json")
     t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: count("|warband/synod-sample") >= members and count("|warband/synod-sample"), timeout=90)
@@ -237,9 +237,14 @@ end return out""") or []
             all(u.startswith(synod) for u in units)
             and all(synod + u in units for u in ("prophetic-tactician", "watcher", "ark-bearer", "sanctified-heavy-infantry",
                                                  "combat-medic", "synod-engineer", "sicarius")), units)
-    menu = t.lua("return self.UI.getXml()", guid=hub)
-    t.check("menu: import-only faction hidden",
-            "faction:new-antioch" in menu and "faction:synod-of-strategic-prophecy" not in menu)
+    shown = []
+    for _ in range(3):   # off by default, on, off again
+        menu = t.lua("return self.UI.getXml()", guid=hub)
+        shown.append("faction:new-antioch" in menu and "faction:synod-of-strategic-prophecy" in menu)
+        t.lua("ui_click(nil, nil, 'homebrew:synod-of-strategic-prophecy') return 0", guid=hub)
+        time.sleep(1)
+    t.lua("ui_click(nil, nil, 'homebrew:synod-of-strategic-prophecy') return 0", guid=hub)   # off again
+    t.check("menu: homebrew faction only when turned on in Settings", shown == [False, True, False], shown)
 
     # --- Extend UI area ---------------------------------------------------------------------------
     copy = t.lua(f"""local src

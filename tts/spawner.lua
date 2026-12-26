@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 23
+local SPAWNER_VERSION = 24
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -107,7 +107,8 @@ local ICONS = {
 
 local index        = nil     -- decoded catalog/index.json
 local factionById  = {}
-local menuFactions = {}      -- index.factions without the importOnly ones (homebrew: only the warband import uses them)
+local menuFactions = {}      -- the factions the menu shows (see buildMenuFactions)
+local homebrewOn   = {}      -- importOnly (homebrew) faction id -> true: shown in the menu (Settings)
 local token        = nil
 local sel          = {f = nil, sub = nil}
 -- "faction/unit" (or "warband/...") -> {x, z, w, d}: the platform of a unit on the table, in
@@ -390,6 +391,13 @@ local function buildXml()
             y = y - 0.5
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "scripts", COL_ROW, scriptsOn and "Model scripts: on" or "Model scripts: off")
             y = y - ROW_H - 0.06
+            for _, f in ipairs(index.factions) do
+                if f.importOnly then
+                    row(cx, y - ROW_H / 2, LIST_W, ROW_H, "homebrew:" .. f.id, COL_ROW,
+                        f.name .. (homebrewOn[f.id] and ": on" or ": off"))
+                    y = y - ROW_H - 0.06
+                end
+            end
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "reload", COL_ROW, "Reload catalog")
         elseif not fe then
             text(cx, y - 0.4, LIST_W, 0.8, "Pick a faction on the left.", 'fontSize="26" alignment="UpperLeft"')
@@ -1080,17 +1088,24 @@ end
 local CONNECT_HELP = "Please allow the connection to GitHub (the models and updates come from there): click the "
     .. "shield icon at the bottom left, then Allow Always, then Reload catalog here."
 
+-- Homebrew factions (importOnly) are in the menu only when turned on in Settings. The warband
+-- import doesn't look at this: it always finds their units.
+local function buildMenuFactions()
+    menuFactions = {}
+    for _, f in ipairs(index.factions) do
+        if not f.importOnly or homebrewOn[f.id] then menuFactions[#menuFactions + 1] = f end
+    end
+end
+
 local function applyIndex(text)
     local ok, data = pcall(JSON.decode, text)
     if not ok or type(data) ~= "table" or type(data.factions) ~= "table" or #data.factions == 0 then
         setStatus("Catalog index could not be read.")
         return
     end
-    index, factionById, menuFactions, unitCache = data, {}, {}, {}
-    for _, f in ipairs(data.factions) do
-        factionById[f.id] = f
-        if not f.importOnly then menuFactions[#menuFactions + 1] = f end
-    end
+    index, factionById, unitCache = data, {}, {}
+    for _, f in ipairs(data.factions) do factionById[f.id] = f end
+    buildMenuFactions()
     buildImportIndex()
     if sel.f and not factionById[sel.f] then sel.f, sel.sub = nil, nil end
     setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them.")
@@ -1281,6 +1296,20 @@ function ACTIONS.scripts()
         or "New models spawn without scripts.")
 end
 
+-- Shows / hides a homebrew faction in the menu.
+function ACTIONS.homebrew(fid)
+    homebrewOn[fid] = not homebrewOn[fid] or nil
+    if not homebrewOn[fid] then
+        if sel.f == fid then sel.f, sel.sub = nil, nil end
+        if extendF == fid then extendF = nil end
+    end
+    buildMenuFactions()
+    if extendOn and not extendF then extendF = menuFactions[1] and menuFactions[1].id end
+    saveState()
+    setStatus(factionById[fid].name .. (homebrewOn[fid] and " is now in the faction list on the left."
+        or " is hidden from the faction list. Importing its warbands still works."))
+end
+
 -- XML clicks: the element's id is "<action>" or "<action>:<arg>".
 function ui_click(player, value, id)
     local colon = string.find(id or "", ":", 1, true)
@@ -1442,7 +1471,7 @@ end
 -- ============ SAVE / LOAD ============
 function onSave()
     return JSON.encode({token = token, blocks = blocks, f = sel.f, sub = sel.sub, extendOn = extendOn, extendF = extendF,
-                        scriptsOn = scriptsOn})
+                        scriptsOn = scriptsOn, homebrewOn = homebrewOn})
 end
 
 -- Each step runs protected and reports its name, so a failure in TTS says where it happened
@@ -1467,6 +1496,7 @@ function onLoad(saved_data)
                 sel.f, sel.sub = data.f, data.sub
                 extendOn, extendF = data.extendOn == true, data.extendF
                 if data.scriptsOn == false then scriptsOn = false end
+                if type(data.homebrewOn) == "table" then homebrewOn = data.homebrewOn end
             end
         end
     end)

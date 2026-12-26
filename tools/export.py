@@ -381,7 +381,7 @@ def build(objects, config, lookup):
             if "mercenaries" in faction:
                 index_faction["mercenaries"] = faction["mercenaries"]   # units it can hire
             if faction.get("importOnly"):
-                index_faction["importOnly"] = True   # homebrew: warband import only, not in the menu
+                index_faction["importOnly"] = True   # homebrew: in the menu only when turned on in Settings
             index_faction["units"] = index_units
             index_factions.append(index_faction)
 
