@@ -1,5 +1,5 @@
 {
- "version": 17,
+ "version": 18,
  "factions": [
   {
    "id": "new-antioch",
@@ -197,8 +197,8 @@
     {
      "id": "war-prophet",
      "name": "War Prophet",
-     "count": 9,
-     "any": 6,
+     "count": 10,
+     "any": 7,
      "subs": {
       "procession-of-the-sacred-affliction": 2,
       "war-pilgrimage-of-saint-methodius": 1
