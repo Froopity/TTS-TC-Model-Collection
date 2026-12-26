@@ -7,7 +7,7 @@ Serves this repo folder on http://127.0.0.1:8765 and spawns its own test hub run
 local tts/spawner.lua pointed at it, so it tests the local catalog and scripts before anything
 is pushed. Checks: catalog load, spawning a unit (platform, label, models with tag, memo,
 stripped model script, faction), reload keeps the unit, clicking it again removes it, warband
-import (legacy/example-export-new-antioch.json), the Extend UI area, and Clear all (skipped if
+import (legacy/example-export-new-antioch.json and example-export-synod.json), the Extend UI area, and Clear all (skipped if
 other spawned objects are on the table: Clear all removes every spawned object), and the
 automatic update (an older version replaces itself on load). Removes
 everything it made unless --keep is given.
@@ -48,9 +48,9 @@ def serve():
     return server
 
 
-def warband_code():
-    """The converter page's code (docs/index.html makeCode) for the New Antioch sample."""
-    exp = json.loads((ROOT / "legacy" / "example-export-new-antioch.json").read_text(encoding="utf-8"))
+def warband_code(sample="example-export-new-antioch.json"):
+    """The converter page's code (docs/index.html makeCode) for a sample export in legacy/."""
+    exp = json.loads((ROOT / "legacy" / sample).read_text(encoding="utf-8"))
     strings, index = [], {}
 
     def s(x):
@@ -218,6 +218,28 @@ end return r""")
 end""")
     t.check("import: members dressed (name, description, member)",
             mem["member"] and mem["name"].startswith("[b]") and len(mem["desc"]) > 10, mem)
+
+    # Homebrew (Synod of Strategic Prophecy): every model id of it finds a model of its own
+    # units, and the import-only faction stays out of the console's menu.
+    code, members = warband_code("example-export-synod.json")
+    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
+    n = wait_for(lambda: count("|warband/synod-sample") >= members and count("|warband/synod-sample"), timeout=90)
+    t.check(f"import: {members} Synod members", n == members, n)
+    units = t.lua("""local out = {}
+for _, o in ipairs(getAllObjects()) do
+    if o.hasTag('TCM_Model') and string.find(o.memo or '', '|warband/synod-sample', 1, true) then
+        local st = o.getTable('state')
+        out[#out + 1] = tostring(st.f) .. '/' .. tostring(st.u)
+    end
+end return out""") or []
+    synod = "synod-of-strategic-prophecy/"
+    t.check("import: Synod units and faction",
+            all(u.startswith(synod) for u in units)
+            and all(synod + u in units for u in ("prophetic-tactician", "watcher", "ark-bearer", "sanctified-heavy-infantry",
+                                                 "combat-medic", "synod-engineer", "sicarius")), units)
+    menu = t.lua("return self.UI.getXml()", guid=hub)
+    t.check("menu: import-only faction hidden",
+            "faction:new-antioch" in menu and "faction:synod-of-strategic-prophecy" not in menu)
 
     # --- Extend UI area ---------------------------------------------------------------------------
     copy = t.lua(f"""local src

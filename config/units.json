@@ -156,6 +156,25 @@
         {"id": "hellhound", "name": "Hellhound", "companion": ["md_trenchdog_hellhound"]},
         {"id": "misc", "name": "Misc"}
       ]
+    },
+    {
+      "id": "synod-of-strategic-prophecy",
+      "name": "Synod of Strategic Prophecy",
+      "importOnly": true,
+      "mercenaries": ["communicant-anti-tank-hunter", "mendelist-ammo-monk", "observer", "combat-biologist", "witchburner"],
+      "subfactions": [],
+      "units": [
+        {"id": "prophetic-tactician", "name": "Prophetic Tactician", "companion": ["md_cp_synod_prophet"]},
+        {"id": "watcher", "name": "Watcher", "companion": ["md_hb345057_watcher"]},
+        {"id": "sicarius", "name": "Sicarius", "companion": ["md_hb345057_sicarius"]},
+        {"id": "serf", "name": "Serf", "companion": ["md_hb345057_t9364731", "md_hb345057_serf_assassins"]},
+        {"id": "receptor", "name": "Receptor", "companion": ["md_hb345057_receptor"]},
+        {"id": "ark-bearer", "name": "Ark Bearer", "companion": ["md_hb345057_t9337530"]},
+        {"id": "observer-initiate", "name": "Observer Initiate", "companion": ["md_hb345057_observerinitiate"]},
+        {"id": "combat-medic", "name": "Combat Medic", "companion": ["md_hb345057_combatmedic"]},
+        {"id": "synod-engineer", "name": "Synod Engineer", "companion": ["md_hb345057_synodengineer", "md_hb345057_synodengineer_control"]},
+        {"id": "sanctified-heavy-infantry", "name": "Sanctified Heavy Infantry", "companion": ["md_hb345057_heavysynodinfantry"]}
+      ]
     }
   ]
 }

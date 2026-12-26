@@ -1,0 +1,596 @@
+{
+ "warband-id": "synod-sample",
+ "warband-url": "",
+ "warband-name": "Synod sample (made from the homebrew file, not exported)",
+ "models": [
+  {
+   "model-name": "Prophetic Tactician",
+   "model-id": "md_cp_synod_prophet",
+   "name": "Prophetic Tactician",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "+1",
+   "stat-ranged": "+1",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Oculus Helmet",
+     "equipment-id": "eq_hb345057_oculushelmet",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "Eye of God",
+       "ability-id": "ab_hb345057_eyeofgod"
+      }
+     ]
+    },
+    {
+     "equipment-name": "Blessed Bullets",
+     "equipment-id": "eq_hb345057_twiceblessedbullets",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "Sanctified",
+       "ability-id": "ab_hb345057_sanctified"
+      }
+     ]
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Corporal Mitosis",
+     "ability-id": "ab_hb345057_corporalmitosis"
+    },
+    {
+     "ability-name": "Sharing God's Voice",
+     "ability-id": "ab_hb345057_t9867612"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "ELITE",
+     "keyword-id": "kw_elite"
+    },
+    {
+     "keyword-name": "LEADER",
+     "keyword-id": "kw_leader"
+    },
+    {
+     "keyword-name": "WEAK",
+     "keyword-id": "kw_hb345057_weak"
+    },
+    {
+     "keyword-name": "TOUGH",
+     "keyword-id": "kw_tough"
+    }
+   ]
+  },
+  {
+   "model-name": "Watcher",
+   "model-id": "md_hb345057_watcher",
+   "name": "Watcher",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "+2",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Watcher's Axe",
+     "equipment-id": "eq_hb345057_wardensaxe",
+     "equipment-type": "melee weapon",
+     "equipment-abilities": []
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Crown of Light",
+     "ability-id": "ab_hb345057_crownoflight"
+    },
+    {
+     "ability-name": "Retribution",
+     "ability-id": "ab_hb345057_retribution"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "ELITE",
+     "keyword-id": "kw_elite"
+    },
+    {
+     "keyword-name": "STRONG",
+     "keyword-id": "kw_strong"
+    },
+    {
+     "keyword-name": "TOUGH",
+     "keyword-id": "kw_tough"
+    }
+   ]
+  },
+  {
+   "model-name": "Serf",
+   "model-id": "md_hb345057_t9364731",
+   "name": "Serf",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "Sacrificial Bodyguard",
+     "ability-id": "ab_hb345057_sacrificialbodyguard"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "WEAK",
+     "keyword-id": "kw_hb345057_weak"
+    }
+   ]
+  },
+  {
+   "model-name": "Serf",
+   "model-id": "md_hb345057_serf_assassins",
+   "name": "Serf",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "Sacrificial Bodyguard",
+     "ability-id": "ab_hb345057_sacrificialbodyguard"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "WEAK",
+     "keyword-id": "kw_hb345057_weak"
+    },
+    {
+     "keyword-name": "PILGRIM",
+     "keyword-id": "kw_pilgrim"
+    }
+   ]
+  },
+  {
+   "model-name": "Receptor",
+   "model-id": "md_hb345057_receptor",
+   "name": "Receptor",
+   "stat-move": "8\"/Infantry",
+   "stat-melee": "+1",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "Link",
+     "ability-id": "ab_hb345057_link"
+    },
+    {
+     "ability-name": "Hollow Vessel",
+     "ability-id": "ab_hb345057_hollowvessel"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "ARTIFICIAL",
+     "keyword-id": "kw_artificial"
+    }
+   ]
+  },
+  {
+   "model-name": "Ark Bearer",
+   "model-id": "md_hb345057_t9337530",
+   "name": "Ark Bearer",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "+1",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Projected Word",
+     "equipment-id": "eq_hb345057_projectedword",
+     "equipment-type": "ranged weapon",
+     "equipment-abilities": [
+      {
+       "ability-name": "Words of Force",
+       "ability-id": "ab_hb345057_wordsofforce"
+      }
+     ]
+    },
+    {
+     "equipment-name": "Ark of the Signal",
+     "equipment-id": "eq_hb345057_arkofthesignal",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "Place Ark",
+       "ability-id": "ab_hb345057_placeark"
+      },
+      {
+       "ability-name": "Pick Up Ark",
+       "ability-id": "ab_hb345057_pickupark"
+      },
+      {
+       "ability-name": "Destroying the Ark",
+       "ability-id": "ab_hb345057_destroyingtheark"
+      },
+      {
+       "ability-name": "Silent Ground",
+       "ability-id": "ab_hb345057_silentground"
+      }
+     ]
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Pray",
+     "ability-id": "ab_hb345057_pray"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    }
+   ]
+  },
+  {
+   "model-name": "Observer Initiate",
+   "model-id": "md_hb345057_observerinitiate",
+   "name": "Observer Initiate",
+   "stat-move": "7\"/Infantry",
+   "stat-melee": "+1",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Davidic Rosary",
+     "equipment-id": "eq_hb345057_davidicrosary",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "David",
+       "ability-id": "ab_hb345057_david"
+      }
+     ]
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Lightning Speed",
+     "ability-id": "ab_hb345057_lightningspeed"
+    },
+    {
+     "ability-name": "Aspirant's Journey",
+     "ability-id": "ab_hb345057_aspirantsjourney"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    }
+   ]
+  },
+  {
+   "model-name": "Combat Medic",
+   "model-id": "md_hb345057_combatmedic",
+   "name": "Combat Medic",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "expertmedic",
+     "ability-id": "ab_expertmedic"
+    },
+    {
+     "ability-name": "finishthefallen",
+     "ability-id": "ab_finishthefallen"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    }
+   ]
+  },
+  {
+   "model-name": "Synod Engineer",
+   "model-id": "md_hb345057_synodengineer",
+   "name": "Synod Engineer",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "-1",
+   "stat-ranged": "+1",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "Defuse Mine",
+     "ability-id": "ab_hb345057_defusemine"
+    },
+    {
+     "ability-name": "Stoßgebet",
+     "ability-id": "ab_hb345057_stossgebet"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "INFILTRATOR",
+     "keyword-id": "kw_infiltrator"
+    }
+   ]
+  },
+  {
+   "model-name": "Sanctified Heavy Infantry",
+   "model-id": "md_hb345057_heavysynodinfantry",
+   "name": "Sanctified Heavy Infantry",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "+1",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Compact Machine Gun",
+     "equipment-id": "eq_hb345057_cqcmachinegun",
+     "equipment-type": "ranged weapon",
+     "equipment-abilities": []
+    },
+    {
+     "equipment-name": "Hammer Munitions",
+     "equipment-id": "eq_hb345057_hammermunitions",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "Word of the Hammer",
+       "ability-id": "ab_hb345057_wordofthehammer"
+      }
+     ]
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Prophetic Aim",
+     "ability-id": "ab_hb345057_propheticaim"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    }
+   ]
+  },
+  {
+   "model-name": "Sicarius",
+   "model-id": "md_hb345057_sicarius",
+   "name": "Sicarius",
+   "stat-move": "8\"/Infantry",
+   "stat-melee": "+2",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [
+    {
+     "equipment-name": "Sica",
+     "equipment-id": "eq_hb345057_sica",
+     "equipment-type": "melee weapon",
+     "equipment-abilities": [
+      {
+       "ability-name": "Bloodied Path",
+       "ability-id": "ab_hb345057_bloodiedpath"
+      }
+     ]
+    },
+    {
+     "equipment-name": "Oculus Helmet",
+     "equipment-id": "eq_hb345057_oculushelmet",
+     "equipment-type": "equipment",
+     "equipment-abilities": [
+      {
+       "ability-name": "Eye of God",
+       "ability-id": "ab_hb345057_eyeofgod"
+      }
+     ]
+    }
+   ],
+   "abilities": [
+    {
+     "ability-name": "Temporal Fugue",
+     "ability-id": "ab_hb345057_temporalfugue"
+    },
+    {
+     "ability-name": "Divine Command",
+     "ability-id": "ab_hb345057_divinecommand"
+    },
+    {
+     "ability-name": "Training",
+     "ability-id": "ab_hb345057_sicariustraining"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "ELITE",
+     "keyword-id": "kw_elite"
+    }
+   ]
+  },
+  {
+   "model-name": "Synod Engineer",
+   "model-id": "md_hb345057_synodengineer_control",
+   "name": "Synod Engineer",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "-1",
+   "stat-ranged": "+1",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [
+    {
+     "ability-name": "Defuse Mine",
+     "ability-id": "ab_hb345057_defusemine"
+    },
+    {
+     "ability-name": "Stoßgebet",
+     "ability-id": "ab_hb345057_stossgebet"
+    },
+    {
+     "ability-name": "Set Mine",
+     "ability-id": "ab_hb345057_setmine"
+    }
+   ],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": [
+    {
+     "keyword-name": "SYNOD",
+     "keyword-id": "kw_cp_synod_prophecy_tag"
+    },
+    {
+     "keyword-name": "FORWARD DEPLOY",
+     "keyword-id": "kw_hb345057_forwarddeploy"
+    }
+   ]
+  },
+  {
+   "model-name": "Observer",
+   "model-id": "md_observer",
+   "name": "Observer",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": []
+  },
+  {
+   "model-name": "Witchburner",
+   "model-id": "md_witchburner",
+   "name": "Witchburner",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": []
+  },
+  {
+   "model-name": "Communicant Anti-Tank Hunter",
+   "model-id": "md_communicantantitankhunter",
+   "name": "Communicant Anti-Tank Hunter",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": []
+  },
+  {
+   "model-name": "Mendelist Ammo Monk",
+   "model-id": "md_mendelistammomonk",
+   "name": "Mendelist Ammo Monk",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": []
+  },
+  {
+   "model-name": "Combat Biologist",
+   "model-id": "md_combatbiologist",
+   "name": "Combat Biologist",
+   "stat-move": "6\"/Infantry",
+   "stat-melee": "0",
+   "stat-ranged": "0",
+   "stat-armour": "0",
+   "equipment": [],
+   "abilities": [],
+   "upgrades": [],
+   "advancements": [],
+   "injuries": [],
+   "keywords": []
+  }
+ ]
+}

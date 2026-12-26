@@ -1,5 +1,5 @@
 {
- "version": 16,
+ "version": 17,
  "factions": [
   {
    "id": "new-antioch",
@@ -915,6 +915,133 @@
      "file": "units/mercenaries/hellhound.txt",
      "companion": [
       "md_trenchdog_hellhound"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "synod-of-strategic-prophecy",
+   "name": "Synod of Strategic Prophecy",
+   "subfactions": [],
+   "mercenaries": [
+    "communicant-anti-tank-hunter",
+    "mendelist-ammo-monk",
+    "observer",
+    "combat-biologist",
+    "witchburner"
+   ],
+   "importOnly": true,
+   "units": [
+    {
+     "id": "prophetic-tactician",
+     "name": "Prophetic Tactician",
+     "count": 1,
+     "any": 1,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/prophetic-tactician.txt",
+     "companion": [
+      "md_cp_synod_prophet"
+     ]
+    },
+    {
+     "id": "watcher",
+     "name": "Watcher",
+     "count": 2,
+     "any": 2,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/watcher.txt",
+     "companion": [
+      "md_hb345057_watcher"
+     ]
+    },
+    {
+     "id": "sicarius",
+     "name": "Sicarius",
+     "count": 2,
+     "any": 2,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/sicarius.txt",
+     "companion": [
+      "md_hb345057_sicarius"
+     ]
+    },
+    {
+     "id": "serf",
+     "name": "Serf",
+     "count": 3,
+     "any": 3,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/serf.txt",
+     "companion": [
+      "md_hb345057_t9364731",
+      "md_hb345057_serf_assassins"
+     ]
+    },
+    {
+     "id": "receptor",
+     "name": "Receptor",
+     "count": 1,
+     "any": 1,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/receptor.txt",
+     "companion": [
+      "md_hb345057_receptor"
+     ]
+    },
+    {
+     "id": "ark-bearer",
+     "name": "Ark Bearer",
+     "count": 1,
+     "any": 1,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/ark-bearer.txt",
+     "companion": [
+      "md_hb345057_t9337530"
+     ]
+    },
+    {
+     "id": "observer-initiate",
+     "name": "Observer Initiate",
+     "count": 4,
+     "any": 4,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/observer-initiate.txt",
+     "companion": [
+      "md_hb345057_observerinitiate"
+     ]
+    },
+    {
+     "id": "combat-medic",
+     "name": "Combat Medic",
+     "count": 2,
+     "any": 2,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/combat-medic.txt",
+     "companion": [
+      "md_hb345057_combatmedic"
+     ]
+    },
+    {
+     "id": "synod-engineer",
+     "name": "Synod Engineer",
+     "count": 3,
+     "any": 3,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/synod-engineer.txt",
+     "companion": [
+      "md_hb345057_synodengineer",
+      "md_hb345057_synodengineer_control"
+     ]
+    },
+    {
+     "id": "sanctified-heavy-infantry",
+     "name": "Sanctified Heavy Infantry",
+     "count": 1,
+     "any": 1,
+     "subs": {},
+     "file": "units/synod-of-strategic-prophecy/sanctified-heavy-infantry.txt",
+     "companion": [
+      "md_hb345057_heavysynodinfantry"
      ]
     }
    ]

@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 22
+local SPAWNER_VERSION = 23
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -107,6 +107,7 @@ local ICONS = {
 
 local index        = nil     -- decoded catalog/index.json
 local factionById  = {}
+local menuFactions = {}      -- index.factions without the importOnly ones (homebrew: only the warband import uses them)
 local token        = nil
 local sel          = {f = nil, sub = nil}
 -- "faction/unit" (or "warband/...") -> {x, z, w, d}: the platform of a unit on the table, in
@@ -368,7 +369,7 @@ local function buildXml()
 
         -- Faction icons in a column.
         local top = ay - ACTION / 2 - 0.3 - CON_GAP
-        for i, f in ipairs(index.factions) do
+        for i, f in ipairs(menuFactions) do
             local open = sel.f == nil or sel.f == f.id
             put("Button", -hw + ICON / 2, top - ICON / 2 - (i - 1) * (ICON + 0.15), ICON, ICON,
                 'id="faction:' .. f.id .. '" onClick="ui_click" image="f_' .. (ICONS[f.id] and f.id or "default")
@@ -444,7 +445,7 @@ local function buildXml()
         text(cx, y0 + EXT_D - 0.9, EXT_W - 0.5, 0.4, "Apply script removes all their scripts and gives them the TC "
             .. "model script (activation, dice, tokens, range rings) with this faction's icon:",
             'raycastTarget="false" fontSize="22" alignment="MiddleLeft"')
-        for i, f in ipairs(index.factions) do
+        for i, f in ipairs(menuFactions) do
             put("Button", ax + 0.65 + (i - 1) * 0.95, y0 + EXT_D - 1.6, 0.8, 0.8,
                 'id="extendf:' .. f.id .. '" onClick="ui_click" image="f_' .. (ICONS[f.id] and f.id or "default")
                 .. '" colors="' .. (extendF == f.id and COL_ICON or COL_DIM) .. '"')
@@ -1085,8 +1086,11 @@ local function applyIndex(text)
         setStatus("Catalog index could not be read.")
         return
     end
-    index, factionById, unitCache = data, {}, {}
-    for _, f in ipairs(data.factions) do factionById[f.id] = f end
+    index, factionById, menuFactions, unitCache = data, {}, {}, {}
+    for _, f in ipairs(data.factions) do
+        factionById[f.id] = f
+        if not f.importOnly then menuFactions[#menuFactions + 1] = f end
+    end
     buildImportIndex()
     if sel.f and not factionById[sel.f] then sel.f, sel.sub = nil, nil end
     setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them.")
@@ -1251,7 +1255,7 @@ end
 -- Extend UI shows / hides its drop area; the faction defaults to the one open in the console.
 function ACTIONS.extend()
     extendOn = not extendOn
-    if extendOn and not extendF then extendF = sel.f or (index and index.factions[1].id) end
+    if extendOn and not extendF then extendF = sel.f or (menuFactions[1] and menuFactions[1].id) end
     saveState()
     setStatus(extendOn and "Put your models into the Extend UI area, pick a faction there, then press "
         .. "Apply script (or Remove all scripts)." or "Extend UI area hidden.")
