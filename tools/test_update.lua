@@ -95,6 +95,10 @@ local function newObject(o)
     o.getPosition = function() return Vector(o.pos.x, o.pos.y, o.pos.z) end
     o.highlightOn = function(c) o.glow = c end
     o.highlightOff = function() o.glow = nil end
+    o.setPositionSmooth = function(v) o.pos = Vector(v[1], v[2], v[3]) end
+    o.getGUID = function() return o.guid end
+    o.getBounds = function() return {size = Vector(1.26, 1, 1.26)} end
+    o.getTable = function(name) return name == "state" and o.state and JSON.decode(o.state) or nil end
     o.hasTag = function(t) return o.tags[t] == true end
     o.addTag = function(t) o.tags[t] = true end
     o.removeTag = function(t) o.tags[t] = nil end
@@ -112,6 +116,7 @@ local function fromData(d, pos)
     for _, t in ipairs(d.Tags or {}) do o.tags[t] = true end
     return o
 end
+function getObjectFromGUID(g) for _, o in ipairs(objects) do if o.guid == g then return o end end end
 function getAllObjects() return {table.unpack(objects)} end
 function spawnObjectJSON(p) return fromData(JSON.decode(p.json), p.position) end
 function spawnObjectData(p)
@@ -130,9 +135,11 @@ WebRequest = {get = function(url, done)
     Wait.frames(function() done(text and {text = text} or {is_error = true, error = "offline"}) end)
 end}
 self = {
-    UI = {setXml = function(x) xml = x end, setCustomAssets = function() end},
+    UI = {setAttribute = function(id, name, value) uiAttribute = id .. "." .. name .. "=" .. value end, setXml = function(x) xml = x end, setCustomAssets = function() end},
     getScale = function() return Vector(1.5, 1, 1.5) end,
     getRotation = function() return Vector(0, 0, 0) end,
+    getLock = function() return self.locked == true end,
+    setLock = function(v) self.locked = v end,
     getPosition = function() return Vector(0, 1, 0) end,
     positionToWorld = function(v) return Vector(v.x * 1.5, v.y + 1, v.z * 1.5) end,
     positionToLocal = function(v) return Vector(v.x / 1.5, v.y - 1, v.z / 1.5) end,
@@ -164,10 +171,11 @@ local function status()
     local a = xml:find('fontSize="26">', 1, true)
     return (xml:sub(a + 14, xml:find("</Text>", a, true) - 1):gsub("&quot;", '"'):gsub("&amp;", "&"))
 end
-local function figures(memo)
+local function blocksNow() return JSON.decode(onSave()).blocks end
+local function figures(memo)   -- the players' models (not the board's incoming ones)
     local out = {}
     for _, o in ipairs(objects) do
-        if o.name:sub(1, 7) == "Custom_" and (not memo or o.memo == memo) then out[#out + 1] = o end
+        if o.name:sub(1, 7) == "Custom_" and not o.tags.TCM_Board_Piece and (not memo or o.memo == memo) then out[#out + 1] = o end
     end
     return out
 end
@@ -193,21 +201,6 @@ local function update(c)
     ui_click({color = "Red"}, nil, "updatego")
     settle()
 end
--- The Match models questions. A row's mark has the colour its model glows in.
-local function asks() return xml:match(">Match models %((.-)%)<") end
-local function press(id) ui_click({color = "Red"}, nil, id) settle() end
-local function answer(what) press("match" .. what .. ":" .. asks():match("^%d+")) end
-local function rowOf(o)
-    local want = o.glow and string.format("#%02X%02X%02X", math.floor(o.glow[1] * 255), math.floor(o.glow[2] * 255), math.floor(o.glow[3] * 255))
-    local at = want and xml:find('color="' .. want .. '"', 1, true)
-    return at and xml:match('id="matchpick:(%d+:%d+)"', at)
-end
-local function pick(o) press("matchpick:" .. (rowOf(o) or error("no row for this model"))) end
-local function glowing()
-    local n = 0
-    for _, o in ipairs(objects) do if o.glow then n = n + 1 end end
-    return n
-end
 local function blocks()
     local n, b = 0, JSON.decode(onSave()).blocks
     for k in pairs(b) do if k ~= "update" then n = n + 1 end end
@@ -219,6 +212,63 @@ local function fresh()
     settle()
 end
 
+-- ============ PLAYING THE BOARD ============
+local function press(id) ui_click({color = "Red"}, nil, id) settle() end
+local function open() return blocksNow().board ~= nil end
+-- What stands on the board by its place in the drawn sections: x, z from its top left corner.
+local function onBoard(o)
+    local b = blocksNow().board
+    return -o.pos.x - 7.23 - b.x, 1.5 + o.pos.z - b.z
+end
+local function section(name)   -- top left corner of a section, from its drawn title
+    local x, y, w, h = xml:match('<Text position="(%S+) (%S+) %S+" width="(%S+)" height="(%S+)"[^>]*color="#E0B050">' .. name .. "<")
+    assert(x, "no section " .. name)
+    local b = blocksNow().board
+    return (x - w / 2) / 100 - 7.23 - b.x, 1.5 - (y + h / 2) / 100 - b.z + 0.5
+end
+local function put(o, x, z)   -- a player drops o at x, z of the board
+    local b = blocksNow().board
+    o.pos = Vector(-(7.23 + b.x + x), 5, -(1.5 - b.z - z))
+    onObjectDrop("Red", o)
+    settle()
+end
+local function apply(c) update(c) if open() then press("boarddone") end end
+local function beside(m, model)   -- incoming model m stands beside a model
+    local x, z = onBoard(m)
+    local mx, mz = onBoard(model)
+    return math.abs(z - mz) < 0.01 and x > mx and x - mx < 2.5
+end
+local function warned() local w = xml:match('id="boardwarn".-<Text[^>]*>(.-)</Text>') return w end
+local function drop(o, name)
+    local x, z = section(name)
+    put(o, x + 0.8, z + 0.8)
+end
+local function dropBeside(o, model)   -- on the free spot beside a model in Survivors
+    local x, z = onBoard(model)
+    put(o, x + 1.6, z)
+end
+local function whereIs(o)
+    local x, z = onBoard(o)
+    local best, name = nil, nil
+    for _, n in ipairs({"Incoming", "Compare", "Survivors", "New recruits", "Graveyard", "Unchanged"}) do
+        local sx, sz = section(n)
+        if x >= sx and z >= sz and (not best or sx + sz > best) then best, name = sx + sz, n end
+    end
+    return name
+end
+local function incoming(text)   -- the incoming models, or the one with this in its description
+    local out = {}
+    for _, o in ipairs(objects) do
+        if o.memo and o.memo:find("|board", 1, true) and o.nick:find("☩☩", 1, true) and (not text or o.desc:find(text, 1, true)
+            or o.nick:find(text, 1, true)) then out[#out + 1] = o end
+    end
+    return text and out[1] or out
+end
+local function glowing()
+    local n = 0
+    for _, o in ipairs(objects) do if o.glow then n = n + 1 end end
+    return n
+end
 -- ============ TESTS ============
 dofile("tts/spawner.lua")
 onLoad("")
@@ -263,27 +313,40 @@ bob.memo, cid.memo, dan.memo = "", "othertoken|warband/1", memo:gsub("warband/1"
 local state, pos = ann.state, ann.pos
 before = snapshot()
 update(new)
-check("match: a new member and an unmatched model: asks, nothing changed yet", asks() == "1 of 2" and snapshot() == before, status())
-answer("rest")
-check("match: the rest as new ends it", not asks() and glowing() == 0)
+local function untouched(list) for _, o in ipairs(list) do if not has(o, "Club") or has(o, "Sword") then return false end end return true end
+check("board: opens and shows every change, nothing is written yet", open() and #incoming() == 5 and self.locked
+    and untouched({ann, bob, cid, dan, eve}), status())
+check("board: changed members stand beside their models as suggestions", beside(incoming("Ann"), ann) and beside(incoming("Bob"), bob)
+    and beside(incoming("Cid"), cid) and whereIs(ann) == "Survivors")
+check("board: new ones wait while a model nobody claims is left", whereIs(incoming("Fay")) == "Incoming" and whereIs(eve) == "Survivors")
+check("board: another warband's model isn't on it", dan.pos.y == 1)
+check("board: the change is shown beside each pair", xml:find(">Sword<", 1, true) and xml:find(">Club<", 1, true) and not xml:find("Gains", 1, true))
+check("warning: it doesn't match the code yet", warned() == "Doesn't match the code: 2 left in Incoming, 1 survivor(s) not in the code", warned())
+ui_doneEnter() check("warning: shown on hover", uiAttribute == "boardwarn.active=true", uiAttribute)
+ui_doneExit() check("warning: hidden again", uiAttribute == "boardwarn.active=false", uiAttribute)
+drop(eve, "Graveyard")
+check("board: with the dead one buried the others are recruits", whereIs(incoming("Fay")) == "New recruits" and whereIs(incoming("Dan")) == "New recruits")
+check("warning: gone, it matches", not warned())
+press("boarddone")
+check("board: Done closes it", not open() and #incoming() == 0 and not self.locked)
 offline = {}
-check("update: changed equipment, same object and state", named("Ann")[1] == ann and has(ann, "Sword") and not has(ann, "Club")
-    and ann.state == state and ann.pos == pos)
+check("update: changed equipment, same object, state and place", named("Ann")[1] == ann and has(ann, "Sword") and not has(ann, "Club")
+    and ann.state == state and ann.pos.x == pos.x and ann.pos.y == pos.y and ann.pos.z == pos.z)
 check("update: blank memo matched and left blank", has(bob, "Sword") and bob.memo == "")
 check("update: other spawner's model matched, memo kept", has(cid, "Sword") and cid.memo == "othertoken|warband/1")
 check("update: other warband's model left alone, the member spawned", has(dan, "Club") and #named("Dan") == 2, #named("Dan"))
-check("update: removed member's model stays as it is", named("Eve")[1] == eve and has(eve, "Club"))
+check("update: removed member's model keeps its texts", named("Eve")[1] == eve and has(eve, "Club"))
 check("update: new member spawned with the warband memo", #named("Fay") == 1 and named("Fay")[1].memo == memo)
 check("update: nothing else spawned", #figures() == 7, #figures())
 check("update: report", status() == "Updated: Ann (Yeoman), Bob (Yeoman), Cid (Yeoman). Spawned: Dan (Yeoman), Fay (Yeoman). "
-    .. "Not in the code: Eve (Yeoman). Other warband: Dan (Yeoman).", status())
+    .. "To the graveyard: Eve (Yeoman). Other warband: Dan (Yeoman).", status())
 local b, n = blocks()
 local b1, b2 = b["warband/1"], b["warband/1#2"]
-check("block key: both platforms recorded, no overlap", n == 2 and b1 and b2 and (b1.x + b1.w <= b2.x or b2.x + b2.w <= b1.x
+check("block key: both platforms and the graveyard recorded, no overlap", n == 3 and b["grave/1"] and b1 and b2 and (b1.x + b1.w <= b2.x or b2.x + b2.w <= b1.x
     or b1.z + b1.d <= b2.z or b2.z + b2.d <= b1.z), n)
 import(new)
 _, n = blocks()
-check("block key: importing the warband again adds a third", n == 3, n)
+check("block key: importing the warband again adds one", n == 4, n)
 
 local function overlap(p, q)
     return p.x < q.x + q.w and q.x < p.x + p.w and p.z < q.z + q.d and q.z < p.z + p.d
@@ -302,7 +365,7 @@ ui_click(nil, nil, "update")
 settle()
 toArea(figures())
 big[15] = yeoman("Big15", "Club")
-update(code(1, big))
+apply(code(1, big))
 local extra = blocks()["warband/1#2"]
 check("area: a new member's platform is below it, not beside it", extra.x == 0
     and extra.z > blocks().update.z and not overlap(extra, blocks().update), 1.5 - extra.z - extra.d)
@@ -322,154 +385,237 @@ import(code(1, same))
 local y = named("Yeoman")
 toArea(y)
 update(code(1, {yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Club")}))
-check("duplicates: unchanged ones pair, the last one left is the changed one", #figures() == 3 and has(y[1], "Club")
-    and has(y[2], "Spear") and has(y[3], "Sword"), status())
-check("duplicates: that guess is in the report", status():find("assumed the same model: Yeoman.", 1, true), status())
-
--- Case 1: two changed. y has Club, Spear, Sword; Club stays.
-local two = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Mace"), yeoman("Yeoman", "Pike")})
+check("one changed: only that one has an incoming model, the others are in Unchanged", #incoming() == 1 and beside(incoming("Spear"), y[2])
+    and whereIs(y[1]) == "Unchanged" and whereIs(y[3]) == "Unchanged" and not warned(), status())
+press("boarddone")
+check("one changed: updated, all back in place", #figures() == 3 and has(y[1], "Club") and has(y[2], "Spear") and has(y[3], "Sword")
+    and y[1].pos.y == 1 and y[2].pos.y == 1, status())
 before = snapshot()
+update(code(1, {yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Club")}))
+check("nothing changed: no board", not open() and snapshot() == before and status():find("Nothing to update", 1, true), status())
+
+-- Case 1: two changed, nothing in common with the old gear: no suggestion. Club stays.
+local two = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Mace"), yeoman("Yeoman", "Pike")})
+local home2, home3 = y[2].pos, y[3].pos
 update(two)
-check("two changed: asks with both models, each in its own colour", asks() == "1 of 2" and glowing() == 2 and not y[1].glow
-    and rowOf(y[2]) ~= rowOf(y[3]), asks())
-check("two changed: the rows show what would change", xml:find(">Gains Mace<", 1, true)
-    and xml:find(">Loses Spear<", 1, true) and xml:find(">Loses Sword<", 1, true))
-check("two changed: the member's stats, keywords and equipment are shown", xml:find(">6&quot; | Mel. +0D | Ran. +0D | Arm. 0<", 1, true)
-    and xml:find(">ELITE<", 1, true) and xml:find(">Mace<", 1, true) and not xml:find(">Pike<", 1, true))
-check("two changed: nothing changes while asking", snapshot() == before)
-press("matchcancel")
-check("cancel: nothing changed, nothing glows, code kept", snapshot() == before and not asks() and glowing() == 0
+check("two changed: no reason for either: both wait", #incoming() == 2 and whereIs(y[2]) == "Survivors" and whereIs(y[3]) == "Survivors"
+    and whereIs(y[1]) == "Unchanged" and whereIs(incoming("Mace")) == "Incoming" and whereIs(incoming("Pike")) == "Incoming", status())
+check("incoming models carry the new name and rules, no script", has(incoming("Mace"), "Mace") and not incoming("Mace").state)
+check("the board is drawn at platform height", xml:find(' %-1%d%d%.%d" width="[^"]+" height="[^"]+" id="boarddone"'))
+drop(incoming("Mace"), "Compare")
+check("compare: both glow and show the difference", glowing() == 2 and y[2].glow and y[3].glow and xml:find('#8FD694">Mace<', 1, true)
+    and xml:find('#F09A8A">Spear<', 1, true) and xml:find('#F09A8A">Sword<', 1, true) and whereIs(incoming("Mace")) == "Compare")
+drop(y[2], "Compare")
+check("compare: a second model takes its place, the first goes back", whereIs(incoming("Mace")) == "Incoming" and whereIs(y[2]) == "Compare"
+    and glowing() == 2 and incoming("Pike").glow)
+drop(incoming("Pike"), "Compare")
+check("compare: the player's model goes back too", whereIs(y[2]) == "Survivors")
+dropBeside(incoming("Pike"), y[3])
+check("compare: empty again, nothing glows", glowing() == 0 and not xml:find('#8FD694">Mace<', 1, true))
+check("the other two are still the player's choice", whereIs(incoming("Mace")) == "Incoming" and whereIs(y[2]) == "Survivors")
+drop(y[2], "Graveyard")
+check("one buried: the last member is a recruit", whereIs(incoming("Mace")) == "New recruits")
+drop(y[2], "Survivors")
+check("dug up: the member waits again", whereIs(incoming("Mace")) == "Incoming")
+drop(incoming("Mace"), "New recruits")
+drop(incoming("Pike"), "Incoming")
+check("take one back: only that one", whereIs(incoming("Pike")) == "Incoming" and whereIs(incoming("Mace")) == "New recruits")
+press("boardcancel")
+check("cancel: everything as before", snapshot() == before and not open() and glowing() == 0 and #incoming() == 0
     and xml:find("Your last code is kept", 1, true), status())
 press("updatego")
-check("cancel: Update warband starts again", asks() == "1 of 2", asks())
-press("settings")
-check("other icons end the questions", not asks() and glowing() == 0 and snapshot() == before and xml:find("Model scripts", 1, true))
-press("settings")
+check("cancel: Update warband starts again", open() and #incoming() == 2)
+ui_updateText(nil, two)
 press("updatego")
-local row = "matchpick:" .. rowOf(y[3])
-press(row)
-check("two changed: the second one follows from the first", not asks() and has(y[2], "Pike") and has(y[3], "Mace")
-    and #figures() == 3, status())
-press(row)
-check("a late click does nothing", not asks() and has(y[3], "Mace"))
+check("the board must be finished before another update", #incoming() == 2 and status():find("Finish the comparison board", 1, true), status())
+dropBeside(incoming("Pike"), y[2])
+dropBeside(incoming("Mace"), y[3])
+press("boarddone")
+check("two changed: updated, back in their places", has(y[2], "Pike") and has(y[3], "Mace") and #figures() == 3
+    and y[2].pos.x == home2.x and y[2].pos.y == home2.y and y[3].pos.z == home3.z, status())
 
--- Skip, Back and double clicks.
-local three = code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow"), yeoman("Yeoman", "Whip")})
-before = snapshot()
-update(three)
-ui_click(nil, nil, "matchskip:1") ui_click(nil, nil, "matchskip:1")
-settle()
-check("a double click answers one question", asks() == "2 of 3", asks())
-answer("back")
-check("back: asks the first again", asks() == "1 of 3" and glowing() == 3, asks())
-pick(y[1])
-check("a picked model isn't offered again", asks() == "2 of 3" and not y[1].glow and glowing() == 2, asks())
-answer("back")
-check("back: a picked model is offered again", y[1].glow ~= nil and glowing() == 3)
-answer("skip") answer("skip") answer("skip")
-check("skip: nothing changed or spawned, reported", snapshot() == before and status():find("Skipped: Yeoman x3.", 1, true), status())
+-- Suggestions come from what stayed the same.
+fresh()
+import(code(1, {yeoman("Yeoman", "Club", "Helmet"), yeoman("Yeoman", "Axe", "Shield")}))
+y = named("Yeoman")
+toArea(y)
+update(code(1, {yeoman("Yeoman", "Axe", "Rifle"), yeoman("Yeoman", "Club", "Rope")}))
+check("suggestion: by the gear they share", beside(incoming("Rope"), y[1]) and beside(incoming("Rifle"), y[2]) and not warned())
+drop(incoming("Rope"), "New recruits")
+check("suggestion pulled apart: that model is dead now", whereIs(y[1]) == "Graveyard" and not warned())
+drop(y[1], "Survivors")
+check("dug up: kept, with a warning", whereIs(y[1]) == "Survivors" and warned() == "Doesn't match the code: 1 survivor(s) not in the code", warned())
+press("boarddone")
+check("Done still works: kept with its old rules, reported", has(y[1], "Helmet") and y[1].pos.y == 1 and #figures() == 3
+    and status():find("Kept, not in the code: Yeoman.", 1, true), status())
 
--- Case 2: more models than members. Case 3: more members than models.
+-- Wrong places; Done with members left over.
+update(code(1, {yeoman("Yeoman", "Net"), yeoman("Yeoman", "Bow"), yeoman("Yeoman", "Whip")}))
+local net = incoming("Net")
+local nx, nz = onBoard(net)
+drop(net, "Graveyard")
+local ox, oz = onBoard(net)
+check("an incoming model can't be buried: it goes back", math.abs(nx - ox) + math.abs(nz - oz) < 0.01)
+put(y[1], -20, -20)
+check("a model dropped off the board goes back", whereIs(y[1]) == "Survivors")
+dropBeside(net, y[1])
+press("boarddone")
+check("Done with members in Incoming: they are left out and reported", has(y[1], "Net") and has(y[2], "Axe") and #figures() == 3
+    and status():find("Left in Incoming: Yeoman x2.", 1, true), status())
+
+-- An unchanged model on the board: buried, or changed after all.
+fresh()
+import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club")}))
+ann, bob = named("Ann")[1], named("Bob")[1]
+toArea({ann, bob})
+update(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Axe")}))
+check("unchanged: on the right, without an incoming model", whereIs(ann) == "Unchanged" and #incoming() == 1)
+drop(ann, "Graveyard")
+check("unchanged one buried: its member shows up as a recruit", whereIs(ann) == "Graveyard" and #incoming() == 2
+    and whereIs(incoming("Ann")) == "New recruits" and not warned(), warned())
+drop(ann, "Unchanged")
+check("unchanged one brought back: as before", whereIs(ann) == "Unchanged" and #incoming() == 1)
+drop(ann, "Survivors")
+dropBeside(incoming("Bob"), ann)
+check("someone else on an unchanged model: its own member needs a place", beside(incoming("Bob"), ann) and #incoming() == 2
+    and whereIs(incoming("Ann")) == "Incoming" and whereIs(bob) == "Survivors")
+press("boardcancel")
+
+-- Case 2: more models than members. Dice move with their model.
+fresh()
+import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Axe")}))
+y = named("Yeoman")
+toArea(y)
+y[1].state = '{"id":"m1"}'
+y[1].addTag("TCM_Model")   -- the model script does this
+local die = spawnObjectData({data = {Name = "Die_6", Memo = "m1"}, position = Vector(y[1].pos.x, 4, y[1].pos.z)})
+die.type = "Dice"
 update(code(1, {yeoman("Yeoman", "Net")}))
-pick(y[2])
-check("more models: only the picked one changes", has(y[2], "Net") and has(y[1], "Club") and has(y[3], "Mace") and #figures() == 3
-    and status():find("Not in the code: Yeoman x2.", 1, true), status())
-fresh()
-import(code(1, {yeoman("Yeoman", "Club")}))
-y = named("Yeoman")
-toArea(y)
-update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
-pick(y[1])
-check("more members: the picked one is updated, the other spawned", has(y[1], "Axe") and #figures() == 2, status())
-fresh()
-import(code(1, {yeoman("Yeoman", "Club")}))
-y = named("Yeoman")
-toArea(y)
-update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
-answer("new")
-check("more members: first one new, the other gets the model", has(y[1], "Bow") and #figures() == 2, status())
-fresh()
-import(code(1, {yeoman("Yeoman", "Club")}))
-y = named("Yeoman")
-toArea(y)
-update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
-answer("skip")
-check("skip: the next of the same kind is still asked", asks() == "2 of 2" and y[1].glow ~= nil, asks())
-press("matchcancel")
+check("dice: moved onto the board with their model", die.pos.x == y[1].pos.x and die.pos.y > 5)
+dropBeside(incoming("Net"), y[2])
+check("more models: the other one goes to the graveyard", whereIs(y[1]) == "Graveyard" and die.pos.x == y[1].pos.x)
+press("boarddone")
+check("more models: the dead one keeps its rules, on a graveyard platform", has(y[2], "Net") and has(y[1], "Club") and #figures() == 2
+    and status():find("To the graveyard: Yeoman.", 1, true) and blocks()["grave/1"] and die.pos.x == y[1].pos.x, status())
+local function platforms(name) local k = 0 for _, o in ipairs(objects) do if o.nick == name then k = k + 1 end end return k end
+check("more models: the board is gone, the graveyard is there", platforms("TC comparison board") == 0 and platforms("TC graveyard") == 1)
+press("clear")
+check("Clear all: graveyard platform gone, the dead model stays", platforms("TC graveyard") == 0 and #figures() == 2, #figures())
+objects = {}
 
--- Case 5: renamed. Case 6: renamed and promoted. Case 7: renamed by hand in TTS.
-fresh()
-import(code(1, {yeoman("Yeoman", "Club"), yeoman("Bob", "Club"), yeoman("Cid", "Club")}))
+-- Case 5: renamed. Case 6: promoted under another name. Case 7: renamed by hand in TTS.
+import(code(1, {yeoman("Yeoman", "Club"), yeoman("Bob", "Axe"), yeoman("Cid", "Bow")}))
 y, bob, cid = named("Yeoman")[1], named("Bob")[1], named("Cid")[1]
 toArea(figures())
 cid.nick = "[b]Cid[/b] the\nBrave"
-update(code(1, {yeoman("Ismael", "Club"), member("Lieutenant", "Lieutenant", "md_lieutenant", {"Sword"}), yeoman("Cid", "Club")}))
-check("renamed: all unmatched models are offered", asks() == "1 of 3" and glowing() == 3 and xml:find(">Cid the<", 1, true), asks())
-check("renamed: same equipment is said so", xml:find("Same equipment and abilities", 1, true))
-pick(y) pick(bob) pick(cid)
+local lieutenant = function(name) return member(name, "Lieutenant", "md_lieutenant", {"Sword"}) end
+update(code(1, {yeoman("Ismael", "Club"), lieutenant("Lieutenant"), yeoman("Cid", "Bow")}))
+check("renamed: suggested by its gear, only the name differs", beside(incoming("Ismael"), y) and xml:find('#8FD694">Ismael<', 1, true))
+check("renamed by hand: suggested by the name in it", beside(incoming("Cid"), cid) and xml:find(">Cid the<", 1, true))
+check("another name and type: no suggestion", whereIs(incoming("(Lieutenant)")) == "Incoming" and whereIs(bob) == "Survivors")
+dropBeside(incoming("(Lieutenant)"), bob)
+check("terse difference: type, gear", xml:find('#8FD694">Lieutenant, Sword', 1, true) and xml:find('#F09A8A">Bob, Yeoman, Axe', 1, true))
+press("boarddone")
 check("renamed: each keeps its model, none spawned", #figures() == 3 and named("Ismael")[1] == y and named("Lieutenant")[1] == bob
     and named("Cid")[1] == cid, status())
-cid.nick = "Cid"
-toArea({cid})
-bob.pos, y.pos = Vector(50, 1, 50), Vector(50, 1, 50)
-update(code(1, {yeoman("Cid", "Axe")}))
-check("renamed by hand: enough to know the warband", asks() == "1 of 1", status())
-pick(cid)
-check("renamed by hand: gets its name back", named("Cid")[1] == cid and has(cid, "Axe"))
 
--- Case 8: identical models, one changed.
-fresh()
-import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club")}))
-y = named("Yeoman")
-toArea(y)
-local twinCode = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Sword")})
+-- Case 8: identical models, one changed; one removed.
 for i = 1, 3 do
-    update(twinCode)
-    check("twins: all three are offered (" .. i .. ")", asks() == "1 of 1" and glowing() == 3, status())
-    pick(y[i])
-    local clubs = 0
-    for _, o in ipairs(y) do if has(o, "Club") then clubs = clubs + 1 end end
-    check("twins: only the picked one changes (" .. i .. ")", has(y[i], "Sword") and clubs == 2 and #figures() == 3, status())
-    y[i].desc = y[i % 3 + 1].desc
+    fresh()
+    objects = {}
+    import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club")}))
+    y = named("Yeoman")
+    toArea(y)
+    update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club", "Sword")}))
+    if i == 1 then
+        check("twins: all three could be it: no suggestion", whereIs(incoming("Sword")) == "Incoming" and whereIs(y[1]) == "Survivors"
+            and whereIs(y[2]) == "Survivors" and whereIs(y[3]) == "Survivors" and #incoming() == 1)
+    end
+    dropBeside(incoming("Sword"), y[i])
+    check("twins: the other two are unchanged now (" .. i .. ")", whereIs(y[i % 3 + 1]) == "Unchanged" and not warned(), warned())
+    press("boarddone")
+    local plain = 0
+    for _, o in ipairs(y) do if not has(o, "Sword") then plain = plain + 1 end end
+    check("twins: only the picked one changes, none dead (" .. i .. ")", has(y[i], "Sword") and plain == 2 and #figures() == 3
+        and not blocks()["grave/1"], status())
 end
-update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club")}))
-check("twins: one only removed: not asked", not asks() and status():find("Not in the code: Yeoman.", 1, true), status())
+apply(code(1, {yeoman("Yeoman", "Club", "Sword"), yeoman("Yeoman", "Club")}))
+check("twins: one removed", blocks()["grave/1"] and status():find("To the graveyard: Yeoman.", 1, true), status())
 
--- More models than colours.
+-- A unit that isn't in the catalog: a block stands in for it.
 fresh()
-local crowd = {}
-for i = 1, 11 do crowd[i] = yeoman("Yeoman", "Gear" .. i) end
+objects = {}
+import(code(1, {yeoman("Ann", "Club")}))
+ann = named("Ann")[1]
+toArea({ann})
+update(code(1, {member("Odd", "Oddity", "md_nosuchmodel", {"Sword"})}))
+check("not in the catalog: a block stands in", incoming("Odd").name == "BlockSquare")
+drop(incoming("Odd"), "New recruits")
+check("not in the catalog: a recruit gets a warning", warned() == "Doesn't match the code: 1 recruit(s) not in the catalog", warned())
+drop(incoming("Odd"), "Incoming")   -- Ann is back from the graveyard then
+dropBeside(incoming("Odd"), ann)
+press("boarddone")
+check("not in the catalog: matched like any other", named("Odd")[1] == ann and #incoming() == 0, status())
+
+-- Many models; saving and loading with the board open.
+fresh()
+objects = {}
+local crowd, changed14 = {}, {}
+for i = 1, 14 do crowd[i], changed14[i] = yeoman("Yeoman", "Gear" .. i), yeoman("Yeoman", "Net" .. i) end
 import(code(1, crowd))
 y = named("Yeoman")
 toArea(y)
-update(code(1, {yeoman("Yeoman", "Net")}))
-check("pages: as many models as colours on the first", glowing() == 8 and xml:find("page 1 of 2", 1, true), glowing())
-answer("more")
-check("pages: the rest on the second", glowing() == 3 and asks() == "1 of 1", glowing())
-local late
-for _, o in ipairs(y) do if o.glow then late = o end end
-pick(late)
-check("pages: a model of the second page can be picked", has(late, "Net") and #figures() == 11 and glowing() == 0)
+before = snapshot()
+local function clashes(...)
+    local places = {}
+    for _, list in ipairs({...}) do
+        for _, o in ipairs(list) do
+            for _, p in ipairs(places) do if math.abs(p.x - o.pos.x) < 1.3 and math.abs(p.z - o.pos.z) < 1.3 then return true end end
+            places[#places + 1] = o.pos
+        end
+    end
+    return false
+end
+update(code(1, changed14))
+check("14 undecided: none stand in each other", #incoming() == 14 and not clashes(y, incoming()))
+hits = 0
+for k, p in pairs(blocks()) do if k ~= "board" and overlap(p, blocks().board) then hits = hits + 1 end end
+check("14 models: the board overlaps no platform and not the Update area", hits == 0, hits)
+for i = 1, 9 do drop(incoming("Net" .. i .. "[") or incoming("Net" .. i), "New recruits") end
+check("14 models: nine recruits have room", not clashes(y, incoming()))
+local savedBoardState = onSave()
+dofile("tts/spawner.lua")
+onLoad(savedBoardState)
+settle()
+check("loading with an open board: closed, all models back", snapshot() == before and not open() and platforms("TC comparison board") == 0)
+for i = 1, 14 do changed14[i] = yeoman("Yeoman", "Gear" .. i, "Rope") end
+update(code(1, changed14))
+check("14 changed: all suggested, room for all, matches", #incoming() == 14 and not clashes(y, incoming()) and not warned(), warned())
+do
+    local f = io.open(os.getenv("BOARD_XML") or "/dev/null", "w")
+    f:write("<r>" .. xml .. "</r>")
+    f:close()
+end
+press("boardcancel")
+fresh()
+objects = {}
 
 -- An extra one when the others are unchanged.
 fresh()
 import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Sword")}))
 toArea(figures())
-update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Sword")}))
+apply(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Sword")}))
 check("duplicates: an extra one is new when the others are unchanged", #figures() == 4, #figures())
 
 -- The same name with another type.
 fresh()
-import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club"), yeoman("", "Club")}))
+import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club")}))
 toArea(figures())
-local lieutenant = function(name) return member(name, "Lieutenant", "md_lieutenant", {"Sword"}) end
 ann, bob = named("Ann")[1], named("Bob")[1]
-update(code(1, {lieutenant("Ann"), lieutenant("Bob"), member("Bob", "Trench Cleric", "md_trenchcleric"), lieutenant("")}))
-check("name only: Bob isn't unique: asked, the same name first", asks() == "1 of 3" and rowOf(bob) == "1:1", asks())
-pick(bob) answer("rest")
-check("name only: a promoted member keeps its model", #named("Ann") == 1 and ann.nick:find("(Lieutenant)", 1, true))
-check("name only: Bob's model is the picked one, the other Bob is new", #named("Bob") == 2 and bob.nick:find("(Lieutenant)", 1, true), status())
-check("name only: an empty name matches nothing, its member is new", #figures() == 5, #figures())
+update(code(1, {lieutenant("Ann"), lieutenant("Bob"), member("Bob", "Trench Cleric", "md_trenchcleric")}))
+check("promoted: the same name is suggested", beside(incoming("Ann"), ann))
+check("promoted: not when the name isn't unique", whereIs(bob) == "Survivors" and #incoming() == 3 and not beside(incoming("(Trench Cleric)"), bob))
+press("boardcancel")
 
 -- Not in the catalog, and downloads that fail.
 fresh()
@@ -477,13 +623,13 @@ local odd = member("Odd", "Oddity", "md_nosuchmodel")
 import(code(1, {yeoman("Ann", "Club")}))
 ann = named("Ann")[1]
 toArea({ann})
-update(code(1, {yeoman("Ann", "Axe"), odd}))
+apply(code(1, {yeoman("Ann", "Axe"), odd}))
 check("catalog: an unknown new member is reported", has(ann, "Axe") and status():find("Not in the catalog: Oddity", 1, true), status())
 ann.nick = ann.nick:gsub("Ann", "Odd"):gsub("Yeoman", "Oddity")
-update(code(1, {member("Odd", "Oddity", "md_nosuchmodel", {"Sword"})}))
+apply(code(1, {member("Odd", "Oddity", "md_nosuchmodel", {"Sword"})}))
 check("catalog: an unknown member with a model is updated", has(ann, "Sword") and status() == "Updated: Odd (Oddity).", status())
 offline["catalog/units/new-antioch/combat-engineer.txt"] = true
-update(code(1, {odd, member("Eng", "Combat Engineer", "md_combatengineer")}))
+apply(code(1, {odd, member("Eng", "Combat Engineer", "md_combatengineer")}))
 check("download: a failed one is reported, not dropped", status():find("Could not download: Eng", 1, true), status())
 offline = {}
 check("busy: cleared after all that", not xml:find("Still busy", 1, true))
@@ -497,7 +643,8 @@ for i = 1, 14 do many[i] = yeoman("Member with a long name " .. i, "Club") end
 fresh()
 import(code(1, many))
 toArea(figures())
-update(code(1, many))
+for i = 1, 14 do many[i].gear = {"Sword"} end
+apply(code(1, many))
 check("report: long ones go to the chat", status() == "Updated: 14. The names are in the chat." and #chat == 1
     and chat[1]:find("Red: ", 1, true) == 1 and chat[1]:find("long name 14", 1, true), status())
 
@@ -545,87 +692,44 @@ local function board(file, text)
     return B
 end
 
+local function memberNameOf(m) return m.name end
+local function pairOf(B, f) for _, p in ipairs(B.r.pairs) do if p.fig == f then return p.m end end end
 local B = board("01-several-changed")
-local m1, m2, flame, shotgun = B.b.ms[1], B.b.ms[2], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
-check("board 1: two incoming, two alive, nothing moves yet", #B.b.ms == 2 and #B.b.figs == 2 and B.at(m1) == "incoming"
-    and B.at(flame) == "alive" and not B.r.ready)
+check("codes 1: both Yeomen suggested by the gun they kept", #B.r.pairs == 2 and B.r.matches and #B.r.same == 8
+    and pairOf(B, B.fig("Flamethrower")).equipment[1]["equipment-name"] == "Flamethrower")
+local flame, shotgun = B.fig("Flamethrower"), B.fig("Automatic Shotgun")
+local m1, m2 = pairOf(B, flame), pairOf(B, shotgun)
 B.move(m1, shotgun)
-check("board 1: the other pair follows", B.at(m2) == flame and B.r.ready and #B.r.pairs == 2)
-B.move(m1, "incoming")
-check("board 1: taking it back takes the other back too", B.at(m1) == "incoming" and B.at(m2) == "incoming" and not B.r.ready)
-B.move(m1, flame)
-B.move(m2, flame)
-check("board 1: a second one on the same model sends the first back", B.at(m2) == flame and B.at(m1) == "incoming")
-B.move(m1, "recruit")
-check("board 1: both decided, the other model is dead", B.at(shotgun) == "grave" and B.r.ready and #B.r.new == 1 and #B.r.gone == 1)
-B.move(shotgun, "alive")
-check("board 1: moved back to Alive it is kept", B.at(shotgun) == "alive" and B.r.ready and B.r.kept[1] == shotgun and #B.r.gone == 0)
+check("codes 1: on the other's model: that one is sent back, nothing else follows", B.at(m1) == shotgun and B.at(m2) == "incoming"
+    and B.at(flame) == "alive" and not B.r.matches)
+B.move(m2, "recruit")
+check("codes 1: A replaced, B new, the other dead", B.at(flame) == "grave" and B.r.matches and #B.r.new == 1 and #B.r.gone == 1)
 
 B = board("02-more-models-than-members")
-m1, flame, shotgun = B.b.ms[1], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
-B.move(m1, shotgun)
-check("board 2: the survivor gets the update, the other is dead", B.at(flame) == "grave" and B.r.ready and B.r.pairs[1].fig == shotgun)
-B = board("02-more-models-than-members")
-m1, flame, shotgun = B.b.ms[1], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
-B.move(flame, "grave")
-check("board 2: burying one gives the other the update", B.at(m1) == shotgun and B.r.ready)
-B.move(shotgun, "grave")
-check("board 2: burying both makes the member a recruit", B.at(m1) == "recruit" and B.r.ready and #B.r.gone == 2)
-B.move(shotgun, "alive")
-check("board 2: digging one up again undoes that", B.at(m1) == shotgun and B.r.ready)
-B.move(m1, "incoming")
-check("board 2: a member put back in Incoming stays there", B.at(m1) == "incoming" and not B.r.ready)
-
+check("codes 2: the survivor suggested, the other dead", B.at(B.fig("Automatic Shotgun")) == "grave" and pairOf(B, B.fig("Flamethrower")) and B.r.matches)
 B = board("03-more-members-than-models")
-local ms = B.b.ms
-B.move(ms[1], B.fig("Flamethrower"))
-check("board 3: two still open for one model: nothing guessed", B.at(ms[2]) == "incoming" and B.at(ms[3]) == "incoming")
-B.move(ms[3], B.fig("Automatic Shotgun"))
-check("board 3: no model left: the last one is a recruit", B.at(ms[2]) == "recruit" and B.r.ready)
-B = board("03-more-members-than-models")
-ms = B.b.ms
-B.move(ms[2], "recruit")
-B.move(ms[1], B.fig("Automatic Shotgun"))
-check("board 3: a recruit first, then the last pair follows", B.at(ms[3]) == B.fig("Flamethrower") and B.r.ready)
-
+check("codes 3: two suggested, the third is a recruit", #B.r.pairs == 2 and #B.r.new == 1 and #B.r.gone == 0 and B.r.matches)
 B = board("04-promoted-name-not-unique")
-ms = B.b.ms
-B.move(ms[1], B.fig("Submachine Gun"))
-check("board 4: another type isn't guessed, not even as the last one", B.at(ms[2]) == "incoming" and not B.r.ready)
-B.move(ms[2], B.fig("Shotgun"))
-check("board 4: placed by hand", B.r.ready and #B.r.pairs == 2 and #B.r.gone == 0)
-
-for _, file in ipairs({"05-renamed", "06-renamed-and-promoted"}) do
-    B = board(file)
-    local m, f = B.b.ms[1], B.b.figs[1]
-    check("board " .. file .. ": asked", #B.b.ms == 1 and #B.b.figs == 1 and B.at(m) == "incoming")
-    B.move(m, "recruit")
-    check("board " .. file .. ": as a recruit the old model is dead", B.at(f) == "grave" and B.r.ready)
-    B.move(m, f)
-    check("board " .. file .. ": beside the model it is that one", B.at(m) == f and B.at(f) == "alive" and #B.r.gone == 0)
-end
-
+check("codes 4: the promoted Ismael suggested by his gun", #B.r.pairs == 2 and pairOf(B, B.fig("Submachine Gun"))["model-name"] == "Lieutenant")
+B = board("05-renamed")
+check("codes 5: the renamed engineer suggested", #B.r.pairs == 1 and memberNameOf(B.r.pairs[1].m) == "Agnes" and B.r.matches)
+B = board("06-renamed-and-promoted")
+check("codes 6: no suggestion", #B.r.pairs == 0 and #B.r.waiting == 1 and #B.r.kept == 1 and not B.r.matches)
 local bobObject = named("Bob")[1]
 local bobName = bobObject.nick
 bobObject.nick = "Big Bob"
 B = board("07-renamed-by-hand")
-B.move(B.b.ms[1], B.b.figs[1])
-check("board 7: a model renamed by hand can be matched", B.b.figs[1].obj == bobObject and B.r.ready and #B.r.pairs == 1)
+check("codes 7: the model renamed by hand suggested", #B.r.pairs == 1 and B.r.pairs[1].fig.obj == bobObject)
 bobObject.nick = bobName
-
-for i = 1, 2 do
-    B = board("08a-identical-one-changed")
-    local m, f, other = B.b.ms[1], B.b.figs[i], B.b.figs[3 - i]
-    check("board 8a: both twins are there, one incoming, no guess", #B.b.figs == 2 and #B.b.ms == 1 and not B.r.ready)
-    B.move(m, f)
-    check("board 8a: the other twin stays as it is, not dead (" .. i .. ")", B.at(other) == "alive" and #B.r.gone == 0
-        and #B.r.kept == 0 and #B.r.pairs == 2 and B.r.ready)
-end
-B.move(B.b.figs[1], "grave")
-B.move(B.b.figs[2], "grave")
-check("board 8a: both buried: both members are recruits", #B.r.new == 2 and #B.r.gone == 2 and B.r.ready)
+B = board("08a-identical-one-changed")
+check("codes 8a: either twin could be it: no suggestion", #B.r.pairs == 0 and #B.r.waiting == 1 and #B.r.same == 9)
+B.move(B.r.waiting[1], B.fig("Reinforced Armour", 2))
+check("codes 8a: placed: the other twin is the unchanged one", #B.r.pairs == 1 and #B.r.same == 9 and B.r.matches
+    and B.at(B.fig("Reinforced Armour", 1)) == "same")
 B = board("08b-identical-one-removed")
-check("board 8b, 9: nothing to ask", #B.match.ms == 0 and #board("09-dead-and-recruited").match.ms == 0)
+check("codes 8b: one dead, nothing to ask", #B.r.gone == 1 and B.r.matches and #B.r.same == 9)
+B = board("09-dead-and-recruited")
+check("codes 9: suggested or waiting, never done silently", #B.r.pairs + #B.r.waiting == 1)
 
 -- Random moves on a board with everything at once: whatever a player does, every piece has one
 -- place, the player's own choices hold, and Done accounts for every member and model once.
@@ -635,14 +739,6 @@ for round = 1, 300 do
     local files = {"01-several-changed", "02-more-models-than-members", "03-more-members-than-models",
                    "04-promoted-name-not-unique", "08a-identical-one-changed"}
     B = board(files[round % #files + 1])
-    if round % 2 == 0 then   -- more open pieces: this file's and the renamed ones
-        for _, extra in ipairs({"05-renamed", "06-renamed-and-promoted"}) do
-            local E = board(extra)
-            B.b.ms[#B.b.ms + 1] = E.b.ms[1]
-            B.b.figs[#B.b.figs + 1] = E.b.figs[1]
-        end
-        B.r = R.sort(B.b)
-    end
     for _ = 1, 12 do
         local piece, where
         if math.random() < 0.7 then
@@ -652,22 +748,22 @@ for round = 1, 300 do
             piece, where = B.b.figs[math.random(#B.b.figs)], math.random() < 0.5 and "alive" or "grave"
         end
         B.move(piece, where)
-        if B.at(piece) ~= where then bad = "the last move doesn't hold" end
+        if B.at(piece) ~= where and not (where == "alive" and B.at(piece) == "same") then bad = "the last move doesn't hold" end
         local seen, count = {}, 0
-        for _, p in ipairs(B.r.pairs) do
-            if seen[p.fig] or seen[p.m] or B.at(p.fig) ~= "alive" then bad = "a model or member used twice, or a dead one" end
-            seen[p.fig], seen[p.m], count = true, true, count + 2
+        for _, list in ipairs({B.r.pairs, B.r.same}) do
+            for _, p in ipairs(list) do
+                if seen[p.fig] or seen[p.m] or B.at(p.fig) == "grave" then bad = "a model or member used twice, or a dead one" end
+                seen[p.fig], seen[p.m], count = true, true, count + 2
+            end
         end
-        for _, list in ipairs({B.r.new, B.r.gone, B.r.kept}) do
+        for _, list in ipairs({B.r.new, B.r.waiting, B.r.gone, B.r.kept}) do
             for _, x in ipairs(list) do
                 if seen[x] then bad = "in two lists" end
                 seen[x], count = true, count + 1
             end
         end
-        local open = 0
-        for _, m in ipairs(B.b.ms) do if B.at(m) == "incoming" then open = open + 1 end end
-        if B.r.ready ~= (open == 0) then bad = "ready is wrong" end
-        if count + open ~= #B.b.ms + #B.b.exact + #B.b.figs then bad = "a piece is missing" end
+        if count ~= #B.b.ms + #B.b.figs then bad = "a piece is missing" end
+        if B.r.matches ~= (#B.r.waiting == 0 and #B.r.kept == 0) then bad = "matches is wrong" end
         for x, pin in pairs(B.b.pins) do
             if B.at(x) ~= pin then bad = "an earlier choice was overruled" end
         end

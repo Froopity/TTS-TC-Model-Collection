@@ -91,11 +91,17 @@ local COL_BOX    = "#0D0B0BD9"                          -- status / import backg
 local COL_ROW    = "#2A2624|#3A3532|#1E1B1A|#2A2624"    -- normal|hover|pressed|disabled
 local COL_ON     = "#7F2119|#9A2A20|#5E1812|#7F2119"    -- unit on the table / chosen tab
 local COL_ALL    = "#6B5420|#80662A|#4E3D17|#6B5420"    -- "Spawn whole faction"
--- Match models: each candidate's highlight and the mark on its row. As many as fit on one page.
-local MATCH_H      = 0.9     -- a candidate's row: its name, what it gains, what it loses
-local MATCH_ROOM   = 10.7    -- for the member's description and the rows together, so the list ends on the table
-local MATCH_COLORS = {{0.9, 0.15, 0.15}, {0.2, 0.5, 1}, {0.2, 0.85, 0.25}, {1, 0.87, 0.15},
-                      {1, 0.3, 0.9}, {0.2, 0.9, 0.9}, {1, 0.5, 0.05}, {1, 1, 1}}
+-- Comparison board (see its sections): sizes in inches.
+local BOARD = {
+    TAG    = "TCM_Board_Piece",      -- its platform and the incoming models (never a player's model)
+    NAME   = "TC comparison board",  -- not PLATFORM_NAME: Clear all deletes models standing on those, and
+    GRAVE  = "TC graveyard",         -- models dropped on a warband member there are swapped in
+    MARGIN = 0.5,
+    GAP    = 0.4,                    -- between its sections
+    HEAD   = 0.6,                    -- room for a section's name
+    GRAVE_COLOR = {0.17, 0.08, 0.07},
+    GLOW   = {0.24, 0.78, 0.31},     -- possible matches of the model on Compare
+}
 local COL_ICON   = "#FFFFFF|#FFFFFF|#CCCCCC|#FFFFFF"
 local COL_DIM    = "#707070|#B0B0B0|#909090|#707070"    -- faction icons that aren't open
 
@@ -135,12 +141,12 @@ local scriptsOn    = true    -- put tts/model.lua into spawned models
 local modelScript  = nil     -- tts/model.lua without comments, fetched on load
 local modelScriptJson = nil  -- the same, as a JSON string (encoded once, spliced into spawn data)
 local loadId       = 0       -- counts catalog loads, so an old load's connection warning stays quiet
-local listMode     = "units" -- what the console's list column shows: "units", "import", "settings", "match"
+local listMode     = "units" -- what the console's list column shows: "units", "import", "settings"
 local importText   = ""      -- what was pasted; kept here, the box itself isn't re-rendered
 local extendOn     = false   -- the Extend UI area is shown (and active)
 local extendF      = nil     -- faction id picked in the Extend UI area
 local updateText   = ""      -- the code pasted there (like importText)
-local matching     = nil     -- an update waiting for the player's answers (see MATCH MODELS)
+local board        = nil     -- the open comparison board (see COMPARISON BOARD)
 
 -- ============ UTIL ============
 local function xmlEscape(s)
@@ -313,6 +319,7 @@ end
 
 -- ============ STATUS / CONSOLE ============
 local render
+local boardWarning   -- see COMPARISON BOARD
 
 local function setStatus(text)
     status = text
@@ -361,9 +368,10 @@ local function buildXml()
     local hb, sc = hubBounds(), self.getScale()
     local hw, hd = hb.x / 2, hb.z / 2
     local out = {}
+    local lift = "0"   -- height of what is drawn, in UI units (negative = up)
     local function n(v) return string.format("%.1f", v * 100) end
     local function put(tag, x, y, w, h, attrs, inner)
-        out[#out + 1] = '<' .. tag .. ' position="' .. n(x) .. ' ' .. n(y) .. ' 0" width="' .. n(w) .. '" height="' .. n(h)
+        out[#out + 1] = '<' .. tag .. ' position="' .. n(x) .. ' ' .. n(y) .. ' ' .. lift .. '" width="' .. n(w) .. '" height="' .. n(h)
             .. '" ' .. (attrs or '') .. '>' .. (inner or '') .. '</' .. tag .. '>'
     end
     local function text(x, y, w, h, str, attrs) put("Text", x, y, w, h, attrs, xmlEscape(str)) end
@@ -429,48 +437,6 @@ local function buildXml()
                 end
             end
             row(cx, y - ROW_H / 2, LIST_W, ROW_H, "reload", COL_ROW, "Reload catalog")
-        elseif listMode == "match" and matching and matching.view then
-            local v = matching.view
-            local function button(id, colors, name)
-                row(cx, y - ROW_H / 2, LIST_W, ROW_H, id .. ":" .. v.step, colors, name)
-                y = y - ROW_H - 0.06
-            end
-            text(cx, y - 0.22, LIST_W, 0.44, "Match models (" .. v.step .. " of " .. v.total .. ")",
-                'fontSize="30" fontStyle="Bold" alignment="MiddleLeft"')
-            y = y - 0.5
-            -- The member as the new code has it: everything its model's name and description will say.
-            put("Panel", cx, y - v.sheetH / 2, LIST_W, v.sheetH, 'color="' .. COL_BOX .. '"')
-            local ly = y - 0.1
-            for _, l in ipairs(v.sheet) do
-                if l.text ~= "" then
-                    text(cx, ly - l.h / 2, LIST_W - 0.24, l.h, l.text, 'fontSize="' .. l.size .. '" alignment="UpperLeft" color="#'
-                        .. l.color .. '"' .. (l.bold and ' fontStyle="Bold"' or ''))
-                end
-                ly = ly - l.h
-            end
-            y = y - v.sheetH - 0.1
-            text(cx, y - 0.17, LIST_W, 0.34, #v.rows > 0 and "Which glowing model is this?" or "No models left to pick from.",
-                'fontStyle="Bold" alignment="MiddleLeft"')
-            y = y - 0.45
-            for i, c in ipairs(v.rows) do
-                local mark, w = 0.25, LIST_W - 0.3
-                put("Panel", lx + mark / 2, y - MATCH_H / 2, mark, MATCH_H, string.format('color="#%02X%02X%02X"',
-                    math.floor(c.color[1] * 255), math.floor(c.color[2] * 255), math.floor(c.color[3] * 255)))
-                local size = '<Text width="' .. n(w - 0.24) .. '" height="' .. n(MATCH_H - 0.1) .. '" alignment="'
-                put("Button", lx + 0.3 + w / 2, y - MATCH_H / 2, w, MATCH_H, 'id="matchpick:' .. v.step .. ":" .. i
-                    .. '" onClick="ui_click" colors="' .. COL_ROW .. '"', size .. 'UpperLeft" fontSize="22">' .. xmlEscape(c.name)
-                    .. '</Text>' .. size .. 'MiddleLeft" fontSize="18" color="#8FD694">' .. xmlEscape(c.gains) .. '</Text>'
-                    .. size .. 'LowerLeft" fontSize="18" color="#F09A8A">' .. xmlEscape(c.loses) .. '</Text>')
-                y = y - MATCH_H - 0.06
-            end
-            if v.more then button("matchmore", COL_ROW, v.more) end
-            y = y - 0.1
-            button("matchnew", COL_ALL, v.inCatalog and "Spawn a new model" or "New, but not in the catalog")
-            button("matchskip", COL_ROW, "Skip this member")
-            if v.total > v.step then button("matchrest", COL_ROW, "Spawn all the rest as new") end
-            y = y - 0.1
-            if v.step > 1 then button("matchback", COL_ROW, "Back") end
-            button("matchcancel", COL_ROW, "Cancel (nothing changes)")
         elseif not fe then
             text(cx, y - 0.4, LIST_W, 0.8, "Pick a faction on the left.", 'fontSize="26" alignment="UpperLeft"')
         else
@@ -549,8 +515,8 @@ local function buildXml()
         text(cx, far - 0.4, UPD_W - 0.5, 0.5, "Update warband",
             'raycastTarget="false" fontSize="34" fontStyle="Bold" alignment="MiddleLeft"')
         text(cx, far - 1.4, UPD_W - 0.5, 1.5, "Put all its models in here and paste the new code (made like an import code). They get "
-            .. "their new name and rules and stay as they are. Members without a model here are spawned as new. Take dead "
-            .. "models out first, or you'll be asked about each new member.",
+            .. "their new name and rules. New members are spawned, dead ones go to a graveyard. A board to the right "
+            .. "shows it all first, so you can correct it.",
             'raycastTarget="false" fontSize="22" alignment="UpperLeft"')
         put("InputField", cx, far - 2.45, UPD_W - 0.5, ROW_H, 'id="updateBox" fontSize="20" lineType="SingleLine" '
             .. 'characterLimit="0" onEndEdit="ui_updateText"')
@@ -561,6 +527,77 @@ local function buildXml()
             text(ax + 3 + 1.4, far - 3, 2.8, 0.5, "Your last code is kept: press the button, or paste another.",
                 'raycastTarget="false" fontSize="18" color="' .. COL_EXT .. '" alignment="MiddleLeft"')
         end
+    end
+
+    -- Comparison board: drawn just above its platform. b* = its coordinates (x to the right, z
+    -- toward the player, from its top left corner).
+    if index and board and board.L then
+        local L, r = board.L, board.r
+        local ax, top = areaOrigin()
+        local x0, y0 = ax + board.x, top - board.z
+        local uiY = self.getPosition().y - uiHeight() / 100 * sc.y
+        lift = string.format("%.1f", -(platformTop() + 0.04 - uiY) * 100 / sc.y)
+        local still = 'raycastTarget="false" '
+        local function btext(bx, bz, w, h, str, size, attrs)   -- bx, bz = its top left corner
+            text(x0 + bx + w / 2, y0 - bz - h / 2, w, h, str, still .. 'alignment="UpperLeft" fontSize="' .. size .. '" ' .. (attrs or ''))
+        end
+        local function frame(b, color, t)
+            local cx, cy = x0 + b.x + b.w / 2, y0 - b.z - b.h / 2
+            for _, e in ipairs({{cx, cy + b.h / 2, b.w + t, t}, {cx, cy - b.h / 2, b.w + t, t},
+                                {cx - b.w / 2, cy, t, b.h}, {cx + b.w / 2, cy, t, b.h}}) do
+                put("Panel", e[1], e[2], e[3], e[4], still .. 'color="' .. color .. '"')
+            end
+        end
+        local function section(b, name)
+            frame(b, COL_EXT, 0.05)
+            btext(b.x, b.z - 0.5, math.max(b.w, 3), 0.48, name, 34, 'fontStyle="Bold" color="' .. COL_EXT .. '"')
+        end
+        section(L.cmp, "Compare")
+        section(L.incoming, "Incoming")
+        section(L.alive, "Survivors")
+        section(L.recruit, "New recruits")
+        section(L.grave, "Graveyard")
+        section(L.same, "Unchanged")
+        if not board.compare then
+            btext(L.cmp.x + L.cmp.w + 0.2, L.cmp.z + L.cmp.h / 2 - 0.15, 2.4, 0.35, "Drop a model here", 22, 'color="#A89F92"')
+        end
+        -- Name and, while comparing, what would change, under the model at (bx, bz).
+        local function caption(piece, name, bx, bz, w)
+            btext(bx, bz, w, 0.3, name, 22, 'fontStyle="Bold"')
+            local t = board.texts[piece]
+            if t then
+                btext(bx, bz + 0.29, w, 0.27, t[1], 19, 'color="#8FD694"')
+                btext(bx, bz + 0.56, w, 0.27, t[2], 19, 'color="#F09A8A"')
+            end
+        end
+        for _, list in ipairs({board.rules.figs, board.rules.ms}) do
+            for _, piece in ipairs(list) do
+                local slot = board.slot[piece]
+                if slot then
+                    local b, wide = L.place(slot.section, slot.i), slot.section == "alive" or slot.section == "incoming"
+                    if slot.section == "alive" then   -- room for its incoming model
+                        frame({x = b.x + L.S + 0.2, z = b.z + 0.1, w = L.S - 0.05, h = L.S - 0.05}, "#5A514B", 0.03)
+                    end
+                    if board.compare ~= piece then
+                        if wide then
+                            caption(piece, board.names[piece], b.x + 0.12, b.z + L.S + 0.06, (slot.section == "alive" and L.T or L.I) - 0.2)
+                        else
+                            btext(b.x + 0.05, b.z + L.S + 0.04, L.S - 0.05, 0.45, board.names[piece], 18)
+                        end
+                    end
+                end
+            end
+        end
+        local by, warning = y0 - L.D + BOARD.MARGIN + 0.3, boardWarning()
+        put("Button", x0 + L.grave.x + 0.95, by, 1.9, 0.6, 'id="boarddone" onClick="ui_click" onMouseEnter="ui_doneEnter" '
+            .. 'onMouseExit="ui_doneExit" fontSize="30" colors="' .. (warning and COL_ON or COL_ALL) .. '"', "Done")
+        put("Button", x0 + L.grave.x + 2.8, by, 1.6, 0.6, 'id="boardcancel" onClick="ui_click" fontSize="26" colors="' .. COL_ROW .. '"', "Cancel")
+        if warning then
+            put("Panel", x0 + L.grave.x + 1.8, by + 0.85, 3.6, 0.9, 'id="boardwarn" active="false" ' .. still .. 'color="' .. COL_BOX .. '"',
+                '<Text width="' .. n(3.4) .. '" height="' .. n(0.8) .. '" alignment="MiddleLeft" fontSize="20" color="#F09A8A">'
+                .. xmlEscape(warning) .. '</Text>')
+        end
+        lift = "0"
     end
 
     return '<Defaults><Text color="' .. COL_TEXT .. '" fontSize="24"/><Button textColor="' .. COL_TEXT .. '" fontSize="24"/></Defaults>'
@@ -656,13 +693,15 @@ local function spawnModel(e, pos, memo, state, name, desc)
 end
 
 -- A plain locked block, spawned locked from the start so it never falls. Its native size
--- isn't known up front, so it is scaled to the wanted size once it exists.
-local function spawnPlatform(pos, width, depth, memo)
-    local c = PLATFORM_COLOR
+-- isn't known up front, so it is scaled to the wanted size once it exists. other: name, color
+-- and tag for the platforms that aren't spawn platforms (comparison board, graveyard).
+local function spawnPlatform(pos, width, depth, memo, other)
+    other = other or {}
+    local c = other.color or PLATFORM_COLOR
     spawnObjectData({
         data = {
             Name         = "BlockSquare",
-            Nickname     = "TC spawn platform",
+            Nickname     = other.name or PLATFORM_NAME,
             Transform    = {posX = pos.x, posY = pos.y, posZ = pos.z, rotX = 0, rotY = self.getRotation().y,
                             rotZ = 0, scaleX = 1, scaleY = 1, scaleZ = 1},
             ColorDiffuse = {r = c[1], g = c[2], b = c[3]},
@@ -670,7 +709,7 @@ local function spawnPlatform(pos, width, depth, memo)
             Tooltip      = false,
             Grid         = false,
             Snap         = false,
-            Tags         = {SPAWN_TAG},
+            Tags         = {other.tag or SPAWN_TAG},
             Memo         = memo,
         },
         callback_function = function(obj)
@@ -1161,7 +1200,7 @@ local function memberItems(members, entriesByKey, faction)
         if #list > 0 then
             used[key] = (used[key] or 0) + 1
             local e = list[(used[key] - 1) % #list + 1]
-            items[#items + 1] = {e = e, name = nameBlock(mb.m), desc = describe(mb.m),
+            items[#items + 1] = {m = mb.m, e = e, name = nameBlock(mb.m), desc = describe(mb.m),
                                  state = {f = faction, u = uid, member = true}}
         else
             failed[#failed + 1] = mb.m
@@ -1346,6 +1385,7 @@ end
 
 -- Console click handlers by action name (ui_click).
 local ACTIONS = {}
+local closeBoard   -- see COMPARISON BOARD
 
 -- ============ CONSOLE ACTIONS ============
 local function notBusy()
@@ -1417,6 +1457,11 @@ end
 
 function ACTIONS.clear()
     if not notBusy() then return end
+    if board then closeBoard(true) end
+    -- Graveyard platforms (any spawner's, like the rest). The models on them are the player's.
+    for _, obj in ipairs(getAllObjects()) do
+        if obj.hasTag(BOARD.TAG) then obj.destruct() end
+    end
     busy = true
     clearSpawned(nil, function(n)
         busy = false
@@ -1489,18 +1534,6 @@ function ACTIONS.homebrew(fid)
         or " is hidden from the faction list. Importing its warbands still works."))
 end
 
--- Ends the Match models questions; the models stop glowing.
-local function closeMatching()
-    if not matching then return end
-    for _, obj in ipairs(matching.glowing) do
-        if obj ~= nil then obj.highlightOff() end   -- destroyed objects compare equal to nil
-    end
-    matching = nil
-    if listMode == "match" then listMode = "units" end
-end
-
-function onDestroy() closeMatching() end
-
 -- XML clicks: the element's id is "<action>" or "<action>:<arg>".
 -- Handlers get the argument and the player who clicked.
 function ui_click(player, value, id)
@@ -1509,11 +1542,6 @@ function ui_click(player, value, id)
     if colon then action, arg = string.sub(id, 1, colon - 1), string.sub(id, colon + 1) end
     local fn = ACTIONS[action]
     if fn then
-        -- Anything else on the console ends open Match models questions (nothing has changed yet).
-        if matching and string.sub(action, 1, 5) ~= "match" then
-            closeMatching()
-            setStatus("Update cancelled, nothing was changed.")
-        end
         local ok, err = pcall(fn, arg, player)
         if not ok then setStatus("Error: " .. tostring(err)) end
     end
@@ -1669,21 +1697,21 @@ end
 -- Models of a warband on the table get their new name and rules from a new code. They are never
 -- respawned, so position, look, dice, tokens and activation stay. Nothing is ever deleted.
 
-local function sameMember(fig, m) return fig.name == memberName(m) and fig.type == tostring(m["model-name"]) end
-
 -- Two models nobody can tell apart by their texts.
-local function twins(a, b) return a ~= b and a.name == b.name and a.type == b.type and a.desc == b.desc end
+local function twins(a, b) return a ~= b and a.nick == b.nick and a.desc == b.desc end
+
+local function unchanged(fig, m) return fig.desc == describe(m) and fig.nick == nameBlock(m) end
 
 -- Finds the model of each member. figures = {{obj, name, type, desc}}, models = the code's members.
 -- Returns
---   pairs: {{fig =, m =, exact = nothing changed, assumed = the last one left of several}}
+--   pairs: {{fig =, m =, exact = nothing changed}}
 --   figs:  figures without a member
 --   ms:    members without a figure, those with a figure of the same name first
--- If both figs and ms are left, the player is asked (see MATCH MODELS).
+-- Pairs are suggestions: the player sees and corrects them on the comparison board.
 local function matchFigures(figures, models)
     local result = {pairs = {}, figs = {}, ms = {}}
-    local function pair(fig, m, exact, assumed)
-        result.pairs[#result.pairs + 1] = {fig = fig, m = m, exact = exact, assumed = assumed}
+    local function pair(fig, m)
+        result.pairs[#result.pairs + 1] = {fig = fig, m = m, exact = unchanged(fig, m)}
     end
     local function add(list, more)
         for _, x in ipairs(more) do list[#list + 1] = x end
@@ -1720,13 +1748,13 @@ local function matchFigures(figures, models)
         if several then
             local left, same = {}, {}
             for _, m in ipairs(g.ms) do
-                local desc, found = describe(m), nil
+                local found = nil
                 for i, f in ipairs(g.figs) do
-                    if not found and f.desc == desc then found = i end
+                    if not found and unchanged(f, m) then found = i end
                 end
                 if found then
                     same[#same + 1] = table.remove(g.figs, found)
-                    pair(same[#same], m, true)
+                    pair(same[#same], m)
                 else
                     left[#left + 1] = m
                 end
@@ -1737,7 +1765,7 @@ local function matchFigures(figures, models)
             end
         end
         if #g.figs == 1 and #g.ms == 1 and not twin then
-            pair(g.figs[1], g.ms[1], false, several)
+            pair(g.figs[1], g.ms[1])
         elseif #g.figs > 0 and #g.ms > 0 then
             add(result.figs, g.figs)
             add(result.ms, g.ms)
@@ -1776,7 +1804,7 @@ local function readFigures(objects, id)
         local memo, nickname = obj.memo or "", obj.getName()
         local at = string.find(memo, mark, 1, true)
         local name, kind = readName(nickname)
-        local fig = {obj = obj, name = name or nickname, type = kind, desc = obj.getDescription()}
+        local fig = {obj = obj, nick = nickname, name = name or nickname, type = kind, desc = obj.getDescription(), pos = obj.getPosition()}
         local list = ignored
         if at and string.sub(memo, at + #mark) ~= id then
             list = others
@@ -1823,7 +1851,94 @@ end
 
 function ui_updateText(player, value) updateText = value or "" end
 
--- Last step of an update. job = {warband, others, ignored}, result = {pairs, new, skipped, gone}.
+-- Moves a player's model to pos. Its dice are locked objects of their own (their memo is the id
+-- in the model's state): they move along, unless the model is carrying them itself.
+local function moveModel(obj, pos)
+    local from = obj.getPosition()
+    local ok, st = pcall(function() return obj.hasTag(MODEL_TAG) and obj.getTable("state") end)
+    if ok and type(st) == "table" and st.id then
+        for _, o in ipairs(getAllObjects()) do
+            if o.type == "Dice" and o.memo == st.id then
+                local p = o.getPosition()
+                o.setPositionSmooth({p.x + pos.x - from.x, p.y + pos.y - from.y, p.z + pos.z - from.z}, false, true)
+            end
+        end
+    end
+    obj.setPositionSmooth({pos.x, pos.y, pos.z}, false, true)
+end
+
+-- A figure's place on a platform: as high above it as it stood above the table (fig.pos, taken
+-- when the update began; models differ in where their pivot is).
+local function onPlatformAt(fig, x, z)
+    return layoutToWorld(x, z, fig.pos.y + PLATFORM_HEIGHT + 0.05)
+end
+
+-- Room for a w x d block right of the Update area, further right if something is there.
+local function besideArea(w, d)
+    local a = blocks.update
+    if not a then return findSpot(w, d, true) end
+    local x, moved = a.x + a.w + BLOCK_GAP, true
+    while moved do
+        moved = false
+        for _, b in pairs(blocks) do
+            if x < b.x + b.w + BLOCK_GAP and b.x < x + w + BLOCK_GAP and a.z < b.z + b.d + BLOCK_GAP and b.z < a.z + d + BLOCK_GAP then
+                x, moved = b.x + b.w + BLOCK_GAP, true
+            end
+        end
+    end
+    return x, a.z
+end
+
+-- The room a model needs, from its footprint.
+local function slotSize(widest) return math.max(1.3, math.min(widest, 2.5)) + 0.3 end
+
+local function footprint(obj)
+    local size = obj.getBounds().size
+    return math.max(size.x, size.z)
+end
+
+-- Moves dead models to a platform of their own. Nothing else about them changes.
+local function queueGraveyard(warband, figs)
+    local alive, widest = {}, 0
+    for _, f in ipairs(figs) do
+        if f.obj ~= nil then
+            alive[#alive + 1] = f
+            widest = math.max(widest, footprint(f.obj))
+        end
+    end
+    if #alive == 0 then return end
+    local label = "Graveyard"
+    local S = slotSize(widest)
+    local cols = math.min(#alive, math.floor(MAX_ROW_WIDTH / S))
+    local w = math.max(cols * S, #label * LABEL_CHAR) + 2 * PLATFORM_MARGIN
+    local d = math.ceil(#alive / cols) * S + LABEL_DEPTH + 2 * PLATFORM_MARGIN
+    local x, z = besideArea(w, d)
+    local base = "grave/" .. warbandId(warband)
+    local key, n = base, 1
+    while blocks[key] do
+        n = n + 1
+        key = base .. "#" .. n
+    end
+    blocks[key] = {x = x, z = z, w = w, d = d}
+    local memo, top = token .. "|" .. base, platformTop()
+    queue[#queue + 1] = function()
+        spawnPlatform(layoutToWorld(x + w / 2, z + d / 2, top - PLATFORM_THICKNESS / 2), w, d, memo,
+            {name = BOARD.GRAVE, color = BOARD.GRAVE_COLOR, tag = BOARD.TAG})
+        return 5
+    end
+    queue[#queue + 1] = function()
+        spawnLabel(label, layoutToWorld(x + w / 2, z + d - PLATFORM_MARGIN - LABEL_DEPTH / 2, top + 0.05), memo)
+    end
+    for i, f in ipairs(alive) do
+        local px = x + w / 2 + ((i - 1) % cols - (cols - 1) / 2) * S
+        local pz = z + PLATFORM_MARGIN + (math.floor((i - 1) / cols) + 0.5) * S
+        queue[#queue + 1] = function() if f.obj ~= nil then moveModel(f.obj, onPlatformAt(f, px, pz)) end end
+    end
+    saveState()
+end
+
+-- Last step of an update. job = {warband, others, ignored, looks = member -> the item it was shown
+-- as on the board, after = called once nothing stands on the board any more}, result = sortBoard's.
 local function applyUpdate(job, result, player)
     local warband = job.warband
     busy = true
@@ -1831,10 +1946,15 @@ local function applyUpdate(job, result, player)
     local members, order, missing = resolveMembers(result.new)
     loadUnits(members, function(entriesByKey)
         local items, failed = memberItems(members, entriesByKey, warbandFaction(warband.models))
-        local updated, assumed, deleted, spawned = {}, {}, {}, {}
+        -- A recruit keeps the look it had on the board.
+        for _, it in ipairs(items) do
+            local look = job.looks and job.looks[it.m]
+            if look then it.e = look.e end
+        end
+        local updated, deleted, spawned = {}, {}, {}
         for _, p in ipairs(result.pairs) do
             queue[#queue + 1] = function()
-                local list = p.assumed and assumed or updated
+                local list = updated
                 if p.fig.obj == nil then
                     list = deleted
                 else
@@ -1844,6 +1964,8 @@ local function applyUpdate(job, result, player)
                 list[#list + 1] = who(memberName(p.m), p.m["model-name"])
             end
         end
+        queueGraveyard(warband, result.gone)
+        if job.after then queue[#queue + 1] = job.after end
         queueWarband(warband, items)
         flushQueue(function()
             busy, updateText = false, ""
@@ -1863,8 +1985,8 @@ local function applyUpdate(job, result, player)
                 for _ = 1, missing[name] do uncatalogued[#uncatalogued + 1] = name end
             end
             report(player, {
-                {"Updated", updated}, {"Updated, assumed the same model", assumed}, {"Spawned", spawned},
-                {"Skipped", memberNames(result.skipped)}, {"Not in the code", names(result.gone)},
+                {"Updated", updated}, {"Spawned", spawned}, {"Left in Incoming", memberNames(result.waiting)},
+                {"To the graveyard", names(result.gone)}, {"Kept, not in the code", names(result.kept)},
                 {"Model deleted meanwhile", deleted}, {"Not in the catalog", uncatalogued},
                 {"Could not download", memberNames(failed)}, {"Other warband", names(job.others)},
                 {"Not a warband model", names(job.ignored)},
@@ -1874,234 +1996,14 @@ local function applyUpdate(job, result, player)
 end
 
 -- ============ COMPARISON BOARD: RULES ============
--- Where every model of an unclear update stands. Only the player's own moves are remembered
--- (board.pins); everything that follows from them is worked out from scratch after each move, so
--- taking a move back also takes back what followed from it.
--- Pieces: figures of matchFigures (the player's models) and members of the code ("incoming").
---   board = {figs = open figures, ms = open members, exact = pairs that need no change, pins}
---   pins[member] = a figure (is that model), "recruit" or "incoming" (put back: no guessing)
---   pins[figure] = "alive" (keep it) or "grave"
-
--- An unchanged model whose twin has no member is on the board too: nobody can tell which of the
--- two an incoming member is. Its own member needs either twin (see holders in sortBoard).
-local function newBoard(match)
-    local board = {figs = {}, ms = {}, exact = {}, pins = {}}
-    for _, f in ipairs(match.figs) do board.figs[#board.figs + 1] = f end
-    for _, m in ipairs(match.ms) do board.ms[#board.ms + 1] = m end
-    for _, p in ipairs(match.pairs) do
-        local twin = false
-        for _, f in ipairs(match.figs) do twin = twin or twins(p.fig, f) end
-        if p.exact and twin then
-            board.exact[#board.exact + 1] = {m = p.m, fig = p.fig}
-            board.figs[#board.figs + 1] = p.fig
-        end
-    end
-    return board
-end
-
--- The player put a piece somewhere: a member beside a figure, on "recruit" or "incoming"; a
--- figure on "alive" or "grave".
-local function placeOnBoard(board, piece, where)
-    if type(where) == "table" then
-        -- One member per model: the one that stood there goes back to Incoming.
-        for _, m in ipairs(board.ms) do
-            if m ~= piece and board.pins[m] == where then board.pins[m] = "incoming" end
-        end
-        if board.pins[where] == "grave" then board.pins[where] = nil end
-    elseif where == "grave" then
-        for _, m in ipairs(board.ms) do
-            if board.pins[m] == piece then board.pins[m] = nil end
-        end
-    end
-    board.pins[piece] = where
-end
-
--- Works out where everything stands. Returns
---   at:    piece -> a figure (member beside that model), "incoming", "recruit", "alive" or "grave"
---   ready: no member is waiting in Incoming, so Done may finish
---   pairs, new, gone, kept: what Done does: models to update, members to spawn, models for the
---          graveyard, and models the player keeps although the code doesn't have them
-local function sortBoard(board)
-    local pins, at, taken = board.pins, {}, {}   -- taken: figure -> its member
-    for _, m in ipairs(board.ms) do
-        at[m] = pins[m] or "incoming"
-        if type(at[m]) == "table" then taken[at[m]] = m end
-    end
-    for _, f in ipairs(board.figs) do at[f] = pins[f] == "grave" and "grave" or "alive" end
-
-    local function isFree(f) return at[f] == "alive" and not taken[f] end
-
-    -- holders: unchanged members keep their model, or take a free twin if the player gave it
-    -- away or buried it. If there is none, the member is spawned.
-    local homeless, holders = {}, {}
-    for _, p in ipairs(board.exact) do
-        if isFree(p.fig) then taken[p.fig], holders[#holders + 1] = p.m, p.fig else homeless[#homeless + 1] = p end
-    end
-    local new = {}
-    for _, p in ipairs(homeless) do
-        local home = nil
-        for _, f in ipairs(board.figs) do
-            if not home and isFree(f) and twins(f, p.fig) then home = f end
-        end
-        if home then taken[home], holders[#holders + 1] = p.m, home else new[#new + 1] = p.m end
-    end
-
-    local function waiting()
-        local list = {}
-        for _, m in ipairs(board.ms) do if at[m] == "incoming" then list[#list + 1] = m end end
-        return list
-    end
-    -- The only free model of a waiting member's name and type, if the member is the only one too.
-    -- Not if that model has a twin on the board that would be just as good.
-    local function lastOne(m, list)
-        local found = nil
-        for _, x in ipairs(list) do
-            if x ~= m and memberName(x) == memberName(m) and x["model-name"] == m["model-name"] then return nil end
-        end
-        for _, f in ipairs(board.figs) do
-            if isFree(f) and sameMember(f, m) then
-                if found then return nil end
-                found = f
-            end
-        end
-        for _, h in ipairs(holders) do
-            if found and twins(h, found) then return nil end
-        end
-        return found
-    end
-
-    local assumed = {}
-    for _, m in ipairs(waiting()) do
-        local fig = not pins[m] and lastOne(m, waiting())
-        if fig then at[m], taken[fig], assumed[m] = fig, m, true end
-    end
-    local left, free = waiting(), {}
-    for _, f in ipairs(board.figs) do if isFree(f) then free[#free + 1] = f end end
-    if #left == 0 then
-        -- Everyone in the code has a model or is new: who is left isn't in the warband any more.
-        for _, f in ipairs(free) do if not pins[f] then at[f] = "grave" end end
-    elseif #free == 0 then
-        -- No model left that a waiting member could be.
-        for _, m in ipairs(left) do if not pins[m] then at[m] = "recruit" end end
-    end
-
-    local r = {at = at, ready = #waiting() == 0, pairs = {}, new = new, gone = {}, kept = {}}
-    for _, m in ipairs(board.ms) do
-        if type(at[m]) == "table" then r.pairs[#r.pairs + 1] = {fig = at[m], m = m, assumed = assumed[m]}
-        elseif at[m] == "recruit" then r.new[#r.new + 1] = m end
-    end
-    for _, h in ipairs(holders) do r.pairs[#r.pairs + 1] = {fig = h, m = taken[h], exact = true} end
-    for _, f in ipairs(board.figs) do
-        if at[f] == "grave" then r.gone[#r.gone + 1] = f
-        elseif not taken[f] then r.kept[#r.kept + 1] = f end
-    end
-    return r
-end
-
--- ============ MATCH MODELS ============
--- Members and models that matchFigures couldn't pair are shown in the list column, one member at
--- a time: the player clicks the model it is (each glows in the colour of its row), spawns it as
--- new or skips it. Answers are only collected: the table changes after the last one, so Cancel
--- and Back have nothing to undo. Not saved: a reload cancels.
--- matching = {warband, others, ignored, match = matchFigures' result, answers, page, glowing, view}
--- An answer is a figure, "new", "skip" or "rest" (this member and all after it are new).
-
--- Applies the answers so far to the open members. Returns {pairs, figs, ms, new, skipped}; ms[1]
--- is the member to ask about next, no ms = done.
-local function replay()
-    local r = {pairs = {}, figs = {}, ms = {}, new = {}, skipped = {}}
-    for _, p in ipairs(matching.match.pairs) do
-        r.pairs[#r.pairs + 1] = {fig = p.fig, m = p.m, exact = p.exact, assumed = p.assumed}
-    end
-    for _, f in ipairs(matching.match.figs) do r.figs[#r.figs + 1] = f end
-    for _, m in ipairs(matching.match.ms) do r.ms[#r.ms + 1] = m end
-
-    -- The only figure left with this member's name and type, if the member is the only one too.
-    local function lastOne(m)
-        local found, nFigs, nMs = nil, 0, 0
-        for i, f in ipairs(r.figs) do
-            if sameMember(f, m) then found, nFigs = i, nFigs + 1 end
-        end
-        if nFigs ~= 1 then return nil end
-        local fig = r.figs[found]
-        for _, x in ipairs(r.ms) do if sameMember(fig, x) then nMs = nMs + 1 end end
-        for _, x in ipairs(r.skipped) do if sameMember(fig, x) then nMs = nMs + 1 end end
-        for _, p in ipairs(r.pairs) do if p.exact and twins(p.fig, fig) then return nil end end
-        return nMs == 1 and found or nil
-    end
-    local function take(fig, m)
-        for i, f in ipairs(r.figs) do
-            if f == fig then
-                table.remove(r.figs, i)
-                r.pairs[#r.pairs + 1] = {fig = fig, m = m}
-                return
-            end
-        end
-        -- A twin already paired with an unchanged member: that member gets the free twin instead.
-        for _, p in ipairs(r.pairs) do
-            if p.fig == fig then
-                for i, f in ipairs(r.figs) do
-                    if twins(f, fig) then
-                        p.fig = table.remove(r.figs, i)
-                        r.pairs[#r.pairs + 1] = {fig = fig, m = m}
-                        return
-                    end
-                end
-            end
-        end
-    end
-
-    local asked, rest = 0, false
-    while #r.ms > 0 do
-        local m = r.ms[1]
-        local last = not rest and lastOne(m)
-        local answer = nil
-        if rest or #r.figs == 0 then
-            answer = "new"
-        elseif not last then
-            asked = asked + 1
-            answer = matching.answers[asked]
-            if not answer then return r end
-        end
-        table.remove(r.ms, 1)
-        if last then
-            r.pairs[#r.pairs + 1] = {fig = table.remove(r.figs, last), m = m, assumed = true}
-        elseif answer == "new" or answer == "rest" then
-            rest = rest or answer == "rest"
-            r.new[#r.new + 1] = m
-        elseif answer == "skip" then
-            r.skipped[#r.skipped + 1] = m
-        else
-            take(answer, m)
-        end
-    end
-    return r
-end
-
--- The models member m could be, most likely first.
-local function candidates(r, m)
-    local list = {}
-    local function add(f)
-        if f.obj == nil then return end   -- deleted meanwhile
-        local rank = 4
-        if sameMember(f, m) then rank = 1
-        elseif f.name == memberName(m) and f.name ~= "" then rank = 2
-        elseif f.type == tostring(m["model-name"]) then rank = 3 end
-        list[#list + 1] = {fig = f, rank = rank, i = #list}
-    end
-    for _, f in ipairs(r.figs) do add(f) end
-    for _, p in ipairs(r.pairs) do
-        local twin = false
-        for _, f in ipairs(r.figs) do twin = twin or twins(p.fig, f) end
-        if p.exact and twin then add(p.fig) end
-    end
-    table.sort(list, function(a, b)
-        if a.rank ~= b.rank then return a.rank < b.rank end
-        return a.i < b.i
-    end)
-    for i, c in ipairs(list) do list[i] = c.fig end
-    return list
-end
+-- Where every model of an update stands. The board opens with suggestions; from then on only the
+-- player's moves count, and only what is certain follows from them. That is worked out from
+-- scratch after each move, so taking a move back also takes back what followed from it.
+-- Pieces: figures (the player's models) and members of the code (shown as "incoming" models).
+--   rules = {figs, ms, home, pins}
+--   home[member] = the figure it matches without any change
+--   pins[member] = a figure (is that model), "recruit" or "incoming" (put back: stays there)
+--   pins[figure] = "alive" (stays in the warband) or "grave"
 
 -- One line of a description: its text without codes and symbol, and its colour if it is an item
 -- ("[b][colour]symbol name[-][/b]", see describe); the detail lines under items have none.
@@ -2113,63 +2015,236 @@ local function readLine(line)
     return line, nil
 end
 
--- What a model with description old would gain and lose with description new, as two short
--- texts: "Gains Shotgun, Gas Mask", "Loses Musket". Only items count, as many as fit the row.
-local function changes(old, new)
-    local function items(text)
-        local list = {}
-        for line in string.gmatch(text, "[^\n]+") do
-            local name, color = readLine(line)
-            if color then list[#list + 1] = name end
-        end
-        return list
+-- The items of a description (equipment, abilities, ...), names only.
+local function itemsOf(desc)
+    local list = {}
+    for line in string.gmatch(desc, "[^\n]+") do
+        local name, color = readLine(line)
+        if color then list[#list + 1] = name end
     end
-    local function without(list, other)
-        local count, out = {}, {}
-        for _, x in ipairs(other) do count[x] = (count[x] or 0) + 1 end
-        for _, x in ipairs(list) do
-            if (count[x] or 0) > 0 then count[x] = count[x] - 1 else out[#out + 1] = x end
-        end
-        return out
+    return list
+end
+
+-- What list has that other hasn't (counting repeats).
+local function without(list, other)
+    local count, out = {}, {}
+    for _, x in ipairs(other) do count[x] = (count[x] or 0) + 1 end
+    for _, x in ipairs(list) do
+        if (count[x] or 0) > 0 then count[x] = count[x] - 1 else out[#out + 1] = x end
     end
-    local function short(verb, list)
+    return out
+end
+
+-- How likely figure f is member m: nil = no reason to think so. Same type or the same name of its
+-- own, and something in common; two different names of their own are two people.
+local function likeness(f, m)
+    local name, kind = memberName(m), tostring(m["model-name"])
+    local named, wasNamed = name ~= kind and name ~= "", f.name ~= f.type and f.name ~= ""
+    -- A model renamed by hand (no type) may still have the member's name in it.
+    local sameName = named and (f.name == name or (not f.type and string.find(f.name, name, 1, true) ~= nil))
+    if named and wasNamed and not sameName then return nil end
+    if not sameName and f.type ~= kind then return nil end
+    local old, new = itemsOf(f.desc), itemsOf(describe(m))
+    local common = #old - #without(old, new)
+    if common == 0 and not sameName then return nil end
+    return (sameName and 2 or 0) + (f.type == kind and 1 or 0) + common / math.max(#old, #new, 1)
+end
+
+-- The rules for matchFigures' result, with its pairs and further likely ones as suggestions.
+local function newBoard(match)
+    local rules = {figs = {}, ms = {}, home = {}, pins = {}}
+    -- Of the open ones, a pair is suggested if neither side has another as likely partner. An
+    -- unchanged model with an open twin is just as likely as that twin.
+    local figs, ms = {}, {}
+    for _, f in ipairs(match.figs) do figs[#figs + 1] = f end
+    for _, m in ipairs(match.ms) do ms[#ms + 1] = m end
+    for _, p in ipairs(match.pairs) do
+        local twin = false
+        for _, f in ipairs(match.figs) do twin = twin or twins(p.fig, f) end
+        if p.exact and twin then figs[#figs + 1] = p.fig end
+    end
+    local score, used = {}, {}
+    for i, f in ipairs(figs) do
+        score[i] = {}
+        for j, m in ipairs(ms) do score[i][j] = likeness(f, m) end
+    end
+    local function best(i, j)   -- nobody else is as likely for either of them
+        for k in ipairs(ms) do
+            if k ~= j and not used[ms[k]] and (score[i][k] or 0) >= score[i][j] then return false end
+        end
+        for k in ipairs(figs) do
+            if k ~= i and not used[figs[k]] and (score[k][j] or 0) >= score[i][j] then return false end
+        end
+        return true
+    end
+    local again = true
+    while again do
+        again = false
+        for i, f in ipairs(figs) do
+            for j, m in ipairs(ms) do
+                if score[i][j] and not used[f] and not used[m] and best(i, j) then
+                    rules.pins[m], used[f], used[m], again = f, true, true, true
+                end
+            end
+        end
+    end
+    -- Without a suggestion first: they need the player, so they get the first places.
+    for _, want in ipairs({false, true}) do
+        for _, f in ipairs(match.figs) do if (used[f] or false) == want then rules.figs[#rules.figs + 1] = f end end
+        for _, m in ipairs(match.ms) do if (used[m] or false) == want then rules.ms[#rules.ms + 1] = m end end
+    end
+    for _, want in ipairs({false, true}) do
+        for _, p in ipairs(match.pairs) do
+            if (p.exact or false) == want then
+                rules.figs[#rules.figs + 1], rules.ms[#rules.ms + 1] = p.fig, p.m
+                if p.exact then rules.home[p.m] = p.fig else rules.pins[p.m] = p.fig end
+            end
+        end
+    end
+    return rules
+end
+
+-- The player put a piece somewhere: a member beside a figure, on "recruit" or "incoming"; a
+-- figure on "alive" or "grave", or nil = back to where the rules put it.
+local function placeOnBoard(rules, piece, where)
+    local pins = rules.pins
+    if type(where) == "table" then
+        -- One member per model: the one that stood there goes back to Incoming.
+        for _, m in ipairs(rules.ms) do
+            if m ~= piece and pins[m] == where then pins[m] = "incoming" end
+        end
+        if pins[where] == "grave" then pins[where] = nil end
+    elseif where == "grave" then
+        for _, m in ipairs(rules.ms) do
+            if pins[m] == piece then pins[m] = nil end
+        end
+    end
+    pins[piece] = where
+end
+
+-- Works out where everything stands. Returns
+--   at:      member -> a figure (beside that model), "incoming", "recruit" or "same" (unchanged,
+--            it isn't shown); figure -> "alive", "same" (unchanged) or "grave"
+--   pairs, same, new, waiting: the members: models to update, unchanged ones, to spawn, undecided
+--   gone, kept: the other figures: dead, and those the player keeps although nobody claims them
+--   matches: the result is the warband of the code
+local function sortBoard(rules)
+    local pins, at, taken = rules.pins, {}, {}   -- taken: figure -> its member
+    for _, m in ipairs(rules.ms) do
+        at[m] = pins[m]
+        if type(at[m]) == "table" then taken[at[m]] = m end
+    end
+    for _, f in ipairs(rules.figs) do at[f] = pins[f] == "grave" and "grave" or "alive" end
+    local function isFree(f) return at[f] == "alive" and not taken[f] end
+
+    -- Unchanged members keep their model, or take a free twin of it if the player gave it to
+    -- someone else or buried it. If there is none, they need a decision like any other.
+    local r = {at = at, pairs = {}, same = {}, new = {}, waiting = {}, gone = {}, kept = {}}
+    local function hold(m, f)
+        at[m], taken[f] = "same", m
+        r.same[#r.same + 1] = {fig = f, m = m}
+    end
+    for _, m in ipairs(rules.ms) do
+        if not at[m] and rules.home[m] and isFree(rules.home[m]) then hold(m, rules.home[m]) end
+    end
+    for _, m in ipairs(rules.ms) do
+        if not at[m] and rules.home[m] then
+            for _, f in ipairs(rules.figs) do
+                if not at[m] and isFree(f) and twins(f, rules.home[m]) then hold(m, f) end
+            end
+        end
+        at[m] = at[m] or "incoming"
+    end
+
+    -- Only what is certain follows by itself. A last member and a last model of the same name and
+    -- type are not: one may have died and the other joined, which only the player knows.
+    local free = {}
+    for _, f in ipairs(rules.figs) do if isFree(f) then free[#free + 1] = f end end
+    local waiting = 0
+    for _, m in ipairs(rules.ms) do if at[m] == "incoming" then waiting = waiting + 1 end end
+    if waiting == 0 then
+        -- Everyone in the code has a model or is new: who is left isn't in the warband any more.
+        for _, f in ipairs(free) do if not pins[f] then at[f] = "grave" end end
+    elseif #free == 0 then
+        -- No model left that a waiting member could be.
+        for _, m in ipairs(rules.ms) do if at[m] == "incoming" and not pins[m] then at[m] = "recruit" end end
+    end
+
+    -- An unchanged model stays with the others while a twin of it is still open (it could be
+    -- either), or if the player put it there.
+    for _, h in ipairs(r.same) do
+        local open = pins[h.fig] == "alive"
+        for _, f in ipairs(rules.figs) do open = open or (isFree(f) and twins(f, h.fig)) end
+        if not open then at[h.fig] = "same" end
+    end
+    for _, m in ipairs(rules.ms) do
+        if type(at[m]) == "table" then r.pairs[#r.pairs + 1] = {fig = at[m], m = m}
+        elseif at[m] == "recruit" then r.new[#r.new + 1] = m
+        elseif at[m] == "incoming" then r.waiting[#r.waiting + 1] = m end
+    end
+    for _, f in ipairs(rules.figs) do
+        if at[f] == "grave" then r.gone[#r.gone + 1] = f
+        elseif not taken[f] then r.kept[#r.kept + 1] = f end
+    end
+    r.taken = taken
+    r.matches = #r.waiting == 0 and #r.kept == 0
+    return r
+end
+
+-- ============ COMPARISON BOARD ============
+-- A platform that shows a whole update before it happens: every change as a suggestion the player
+-- can correct by moving models (rules: see COMPARISON BOARD: RULES). Nothing is written before
+-- Done. Columns: Incoming | Compare, Survivors, New recruits | Graveyard and the buttons |
+-- Unchanged, so an incoming model only goes right, then up or down. Incoming models are plain
+-- copies from the catalog without a script; the player's own models stand in Survivors, each with
+-- room for its incoming model beside it. The platform is an object; names, frames and buttons are
+-- the spawner's own UI drawn at the platform's height (buildXml), so the spawner is locked while
+-- the board is open.
+-- board = {
+--   rules, r        newBoard and the latest sortBoard
+--   warband, others, ignored
+--   L, x, z         layout and place (layout units, see findSpot)
+--   names           piece -> its name
+--   items, objs     member -> its catalog item (none: not in the catalog) and its object
+--   spot, slot      piece -> where it was last put; {section, number of its place there}
+--   compare, was    the piece on Compare, and the pin it had before
+--   texts, glowing  piece -> {gains, loses}; objects that are highlighted
+--   wasLocked       the spawner was locked before
+-- }
+-- In a block of its own: Lua allows 200 local names per script, and only these are used outside.
+local openBoard, restoreBoard
+do
+
+-- Everything an update can change, as short words: name, type, items, stats, keywords.
+local function wordsOf(nick, desc)
+    local name, kind = readName(nick)
+    if not name then return itemsOf(desc) end   -- renamed by hand: only the description can be compared
+    local words = {name}
+    if kind ~= name then words[2] = kind end
+    for _, x in ipairs(itemsOf(desc)) do words[#words + 1] = x end
+    -- The nickname's last two lines (see nameBlock): "stat | stat | ..." and "KEYWORD, KEYWORD".
+    local lines = {}
+    for line in string.gmatch(nick, "[^\n]+") do lines[#lines + 1] = line end
+    for part in string.gmatch(lines[3] or "", "[^|]+") do
+        words[#words + 1] = string.gsub(string.gsub(string.gsub(part, "%[[%w%-/]+%]", ""), "^%s+", ""), "%s+$", "")
+    end
+    for part in string.gmatch(lines[4] or "", "[^,]+") do words[#words + 1] = string.gsub(part, "^%s+", "") end
+    return words
+end
+
+-- What figure f would gain and lose as member m: two lists of words, cut to about fit characters.
+local function changes(f, m, fit)
+    local old, new = wordsOf(f.nick, f.desc), wordsOf(nameBlock(m), describe(m))
+    if not readName(f.nick) then new = itemsOf(describe(m)) end
+    local function short(list)
         local text = ""
         for i, x in ipairs(list) do
-            if i > 1 and #text + #x > 30 then return text .. " +" .. (#list - i + 1) .. " more" end
-            text = text .. (i == 1 and verb or ", ") .. x
+            if i > 1 and #text + #x > fit then return text .. " +" .. (#list - i + 1) end
+            text = text .. (i > 1 and ", " or "") .. x
         end
         return text
     end
-    local a, b = items(old), items(new)
-    local gains, loses = short("Gains ", without(b, a)), short("Loses ", without(a, b))
-    if gains == "" and loses == "" then gains = "Same equipment and abilities" end
-    return gains, loses
-end
-
--- Member m's whole name block and description as lines for the list column, {{text, size, color,
--- bold, h}}, and their height. Each line is a text element of its own, so it can have its
--- colour; h allows for wrapping (estimated, chars = how many fit the column at that size).
-local function memberSheet(m)
-    local lines, height = {}, 0.2
-    local function add(text, size, color, bold, chars)
-        local h = text == "" and 0.1 or math.max(1, math.ceil(#text / chars)) * size * 0.0125
-        lines[#lines + 1] = {text = text, size = size, color = color, bold = bold, h = h}
-        height = height + h
-    end
-    add("In the new code:", 17, "B8AFA0", false, 48)
-    add(who(memberName(m), m["model-name"]), 26, "E0B050", true, 32)
-    add(tostring(m["stat-move"]) .. " | Mel. " .. tostring(m["stat-melee"]) .. "D | Ran. " .. tostring(m["stat-ranged"])
-        .. "D | Arm. " .. tostring(m["stat-armour"]), 20, "EEE6D8", false, 42)
-    local keywords = joinField(m.keywords, "keyword-name")
-    if keywords ~= "" then add(keywords, 17, "B8AFA0", false, 40) end
-    add("", 0)
-    local desc = describe(m)
-    if desc == "" then add("No equipment or abilities", 20, "EEE6D8", false, 42) end
-    for line in string.gmatch(desc, "[^\n]+") do
-        local text, color = readLine(line)
-        if color then add(text, 20, color, true, 38) else add(text, 17, "B8AFA0", false, 40) end
-    end
-    return lines, height
+    return short(without(new, old)), short(without(old, new))
 end
 
 -- A name for a row: one line, without colour codes (names typed by players can have both).
@@ -2178,82 +2253,385 @@ local function plainName(fig)
     return name
 end
 
--- Shows the next question, or finishes the update after the last one.
-local function nextMatch(player)
-    local r = replay()
-    if #r.ms == 0 then
-        local job = matching
-        closeMatching()
-        r.gone = r.figs
-        applyUpdate(job, r, player)
-        return
+
+-- Sections as {x, z, w, h} from the board's top left corner, z toward the player. n = how many
+-- pieces the update has: waiting (undecided at the start), alive (changing models), same
+-- (unchanged ones), ms (members that aren't unchanged). SPARE more fit for unchanged ones a
+-- player moves about; droppedPiece refuses what doesn't fit.
+local function boardLayout(n, S)
+    local M, G, H = BOARD.MARGIN, BOARD.GAP, BOARD.HEAD
+    local L = {S = S, T = math.max(2 * S + 0.2, 3.7), I = math.max(S, 2.4)}   -- T, I = width of a tile / an incoming cell
+    local SPARE = 3
+    local tiles = n.alive + 1
+    local cols = tiles <= 3 and 1 or tiles <= 8 and 2 or tiles <= 15 and 3 or 4
+    local rows, th = math.max(2, math.ceil(tiles / cols)), S + 1
+    local inCols = math.max(1, math.ceil((n.waiting + 1) / rows))
+    local top, band = M + H + S + 0.3 + G + H, rows * th
+    local small = S + 0.5   -- a place with just a name under it
+    L.tiles = rows * cols
+    L.incoming = {x = M, z = top, w = inCols * (L.I + 0.2) - 0.2, h = band}
+    L.alive = {x = M + L.incoming.w + G, z = top, w = cols * (L.T + 0.2) - 0.2, h = band}
+    L.cmp = {x = L.alive.x, z = M + H, w = S + 0.4, h = S + 0.3}
+    local recCols = math.floor(L.alive.w / S)
+    L.recruit = {x = L.alive.x, z = top + band + G + H, w = L.alive.w, h = math.ceil((n.ms + SPARE) / recCols) * small}
+    local perCol = math.floor(band / small)
+    local function narrow(x, count, least)
+        return {x = x, z = top, h = band, w = math.max(math.ceil(count / perCol) * S, least)}
     end
-    for _, obj in ipairs(matching.glowing) do
+    L.grave = narrow(L.alive.x + L.alive.w + G, n.alive + SPARE, 3.6)
+    L.same = narrow(L.grave.x + L.grave.w + 3 * G, math.max(n.same, 1), 2.4)
+    L.graves = perCol * math.floor(L.grave.w / S)
+    L.W, L.D = L.same.x + L.same.w + M, L.recruit.z + L.recruit.h + M
+    -- Top left corner of place i of a section, and how a section fills up.
+    function L.place(section, i)
+        local b = L[section]
+        if section == "alive" or section == "incoming" then
+            local w = section == "alive" and L.T or L.I
+            local across = section == "alive" and cols or inCols
+            i = (i - 1) % (rows * across)   -- more than fit (a player took every pair apart): start over
+            return {x = b.x + math.floor(i / rows) * (w + 0.2), z = b.z + i % rows * th}
+        end
+        local across = math.floor(b.w / S)
+        return {x = b.x + (i - 1) % across * S, z = b.z + math.floor((i - 1) / across) * small}
+    end
+    -- Number of the tile at x, z (inside Survivors).
+    function L.tileAt(x, z)
+        local col = math.max(0, math.min(cols - 1, math.floor((x - L.alive.x) / (L.T + 0.2))))
+        return col * rows + math.max(0, math.min(rows - 1, math.floor((z - L.alive.z) / th))) + 1
+    end
+    return L
+end
+
+-- Where a piece stands on the board (its middle).
+local function spotOf(piece)
+    local L, at = board.L, board.r.at[piece]
+    local S = L.S
+    if board.compare == piece then return L.cmp.x + L.cmp.w / 2, L.cmp.z + L.cmp.h / 2 end
+    local slot = board.slot[type(at) == "table" and at or piece]
+    local b = L.place(slot.section, slot.i)
+    if type(at) == "table" then return b.x + S * 1.5 + 0.175, b.z + S / 2 + 0.08 end
+    local wide = slot.section == "alive" or slot.section == "incoming"
+    return b.x + S / 2 + (wide and 0.1 or 0), b.z + S / 2 + 0.08
+end
+
+-- An incoming model: the member's catalog model with its new name and rules (point at it to read
+-- them), or a plain block if the catalog has none.
+local function spawnIncoming(m, x, z)
+    local it, memo = board.items[m], token .. "|board"
+    local pos = layoutToWorld(board.x + x, board.z + z, platformTop() + SPAWN_HEIGHT)
+    if it then
+        board.objs[m] = spawnObjectJSON({
+            json = string.sub(it.e.json, 1, -2) .. ',"Nickname":' .. JSON.encode(nameBlock(m)) .. ',"Description":'
+                .. JSON.encode(describe(m)) .. ',"Memo":' .. JSON.encode(memo) .. ',"Tags":' .. JSON.encode({BOARD.TAG}) .. "}",
+            position = pos, rotation = {it.e.rx or 0, self.getRotation().y, it.e.rz or 0}})
+    else
+        board.objs[m] = spawnObjectData({
+            data = {Name = "BlockSquare", Nickname = nameBlock(m), Description = describe(m), Memo = memo, Tags = {BOARD.TAG},
+                    Transform = {posX = pos.x, posY = pos.y, posZ = pos.z, rotX = 0, rotY = self.getRotation().y, rotZ = 0,
+                                 scaleX = 1, scaleY = 1, scaleZ = 1},
+                    ColorDiffuse = {r = 0.36, g = 0.52, b = 0.72}},
+            position = pos,
+            callback_function = function(obj)
+                local size, scale = obj.getBoundsNormalized().size, obj.getScale()
+                obj.setScale({scale.x / size.x, scale.y * 0.6 / size.y, scale.z / size.z})
+            end})
+    end
+end
+
+-- The change texts: every pair shows its own. With a piece on Compare, everything it could belong
+-- to shows what that would change; those of the same name or type glow (none: all do).
+local function boardTexts()
+    for _, obj in ipairs(board.glowing) do
+        if obj ~= nil then obj.highlightOff() end   -- destroyed objects compare equal to nil
+    end
+    board.texts, board.glowing = {}, {}
+    for _, p in ipairs(board.r.pairs) do board.texts[p.fig] = {changes(p.fig, p.m, 30)} end
+    local piece, at = board.compare, board.r.at
+    if not piece then return end
+    local others, related = {}, {}
+    local function add(fig, m, other, obj, fit)
+        board.texts[other] = {changes(fig, m, fit)}
+        others[#others + 1] = obj
+        if (fig.name ~= "" and fig.name == memberName(m)) or fig.type == tostring(m["model-name"]) then related[#related + 1] = obj end
+    end
+    if board.objs[piece] then   -- a member
+        for _, f in ipairs(board.rules.figs) do
+            if at[f] == "alive" then add(f, piece, f, f.obj, 30) end
+        end
+    else
+        for _, m in ipairs(board.r.waiting) do add(piece, m, m, board.objs[m], 16) end
+    end
+    for _, obj in ipairs(#related > 0 and related or others) do
+        obj.highlightOn(BOARD.GLOW)
+        board.glowing[#board.glowing + 1] = obj
+    end
+end
+
+-- After every move: works out where everything belongs and moves what isn't there. dropped = the
+-- piece the player just let go of (always put straight into its place).
+local function refreshBoard(dropped)
+    local rules = board.rules
+    for i = #rules.figs, 1, -1 do   -- a model deleted meanwhile
+        local f = rules.figs[i]
+        if f.obj == nil then
+            table.remove(rules.figs, i)
+            rules.pins[f] = nil
+            for _, m in ipairs(rules.ms) do if rules.pins[m] == f then rules.pins[m] = nil end end
+            if board.compare == f then board.compare = nil end
+        end
+    end
+    local r = sortBoard(rules)
+    board.r = r
+
+    -- Places: a piece keeps its own while it stays in a section, new ones take the first free.
+    for _, list in ipairs({rules.figs, rules.ms}) do
+        local used = {}   -- "section:i"
+        local function sectionOf(x)
+            local a = r.at[x]
+            if type(a) == "table" or (list == rules.ms and a == "same") then return nil end
+            return a
+        end
+        for _, x in ipairs(list) do
+            local slot, section = board.slot[x], sectionOf(x)
+            if slot and slot.section ~= section then board.slot[x] = nil
+            elseif slot then used[section .. ":" .. slot.i] = true end
+        end
+        for _, x in ipairs(list) do
+            local section = sectionOf(x)
+            if section and not board.slot[x] then
+                local i = 1
+                while used[section .. ":" .. i] do i = i + 1 end
+                board.slot[x], used[section .. ":" .. i] = {section = section, i = i}, true
+            end
+        end
+    end
+
+    local function settle(piece, obj, move)
+        local x, z = spotOf(piece)
+        local last = board.spot[piece]
+        if piece ~= dropped and last and last.x == x and last.z == z then return end
+        if obj.held_by_color ~= nil then return end   -- in someone's hand: its drop decides
+        board.spot[piece] = {x = x, z = z}
+        move(x, z)
+    end
+    for _, m in ipairs(rules.ms) do
+        if r.at[m] == "same" then   -- its model is unchanged: nothing to show
+            if board.objs[m] ~= nil then board.objs[m].destruct() end
+            board.objs[m], board.spot[m] = nil, nil
+        elseif board.objs[m] == nil then   -- first time, or deleted by a player
+            local x, z = spotOf(m)
+            board.spot[m] = {x = x, z = z}
+            spawnIncoming(m, x, z)
+        else
+            settle(m, board.objs[m], function(x, z)
+                local p = layoutToWorld(board.x + x, board.z + z, platformTop() + SPAWN_HEIGHT)
+                board.objs[m].setPositionSmooth({p.x, p.y, p.z}, false, true)
+            end)
+        end
+    end
+    for _, f in ipairs(rules.figs) do
+        settle(f, f.obj, function(x, z) moveModel(f.obj, onPlatformAt(f, board.x + x, board.z + z)) end)
+    end
+    boardTexts()
+    render()
+end
+
+-- Why Done would not end with the warband of the code, or nil if it would.
+function boardWarning()
+    local r, parts, unknown = board.r, {}, 0
+    for _, m in ipairs(r.new) do if not board.items[m] then unknown = unknown + 1 end end
+    if #r.waiting > 0 then parts[#parts + 1] = #r.waiting .. " left in Incoming" end
+    if #r.kept > 0 then parts[#parts + 1] = #r.kept .. " survivor(s) not in the code" end
+    if unknown > 0 then parts[#parts + 1] = unknown .. " recruit(s) not in the catalog" end
+    return #parts > 0 and ("Doesn't match the code: " .. table.concat(parts, ", ")) or nil
+end
+
+-- Opens the board for job = {warband, others, ignored, match}.
+function openBoard(job)
+    busy = true
+    local rules = newBoard(job.match)
+    local members = resolveMembers(rules.ms)
+    loadUnits(members, function(entriesByKey)
+        local items = memberItems(members, entriesByKey, warbandFaction(job.warband.models))
+        board = {rules = rules, warband = job.warband, others = job.others, ignored = job.ignored, names = {},
+                 items = {}, objs = {}, spot = {}, slot = {}, texts = {}, glowing = {}, wasLocked = self.getLock()}
+        local widest = 1
+        for _, it in ipairs(items) do
+            board.items[it.m] = it
+            if not rules.home[it.m] then widest = math.max(widest, it.e.w or 0, it.e.d or 0) end
+        end
+        for _, m in ipairs(rules.ms) do board.names[m] = plainName({name = memberName(m), type = m["model-name"]}) end
+        for _, f in ipairs(rules.figs) do
+            board.names[f] = plainName(f)
+            if f.obj ~= nil then widest = math.max(widest, footprint(f.obj)) end
+        end
+        local r = sortBoard(rules)
+        local same = 0
+        for _, f in ipairs(rules.figs) do if r.at[f] == "same" then same = same + 1 end end
+        local L = boardLayout({waiting = #r.waiting, alive = #rules.figs - same, same = same, ms = #rules.ms - same},
+            slotSize(widest))
+        board.x, board.z = besideArea(L.W, L.D)
+        blocks.board = {x = board.x, z = board.z, w = L.W, d = L.D}
+        self.setLock(true)
+        queue[#queue + 1] = function()
+            spawnPlatform(layoutToWorld(board.x + L.W / 2, board.z + L.D / 2, platformTop() - PLATFORM_THICKNESS / 2), L.W, L.D,
+                token .. "|board", {name = BOARD.NAME, tag = BOARD.TAG})
+            return 5
+        end
+        flushQueue(function()
+            busy = false
+            board.L = L
+            refreshBoard()
+            saveState()
+            setStatus("The board to the right shows the update: green is new, red is gone. Move models to correct it, then press "
+                .. "Done. Nothing changes before that.")
+        end)
+    end)
+end
+
+-- Ends the board. sendBack: every model returns to where it stood (else all but the dead;
+-- the platform then stays until removeBoard, so the dead don't fall before they are moved).
+local function removeBoard()
+    for _, obj in ipairs(getAllObjects()) do
+        if obj.hasTag(BOARD.TAG) and obj.memo == token .. "|board" then obj.destruct() end
+    end
+end
+
+function closeBoard(sendBack)
+    local b = board
+    board = nil
+    for _, obj in ipairs(b.glowing) do
         if obj ~= nil then obj.highlightOff() end
     end
-    local m, step = r.ms[1], #matching.answers + 1
-    local list = candidates(r, m)
-    local sheet, sheetH = memberSheet(m)
-    local size = math.max(2, math.min(#MATCH_COLORS, math.floor((MATCH_ROOM - sheetH) / (MATCH_H + 0.06))))
-    local pages = math.max(1, math.ceil(#list / size))
-    local first = (matching.page % pages) * size
-    local name = who(memberName(m), m["model-name"])
-    local view = {step = step, total = step + #r.ms - 1, sheet = sheet, sheetH = sheetH, rows = {},
-                  inCatalog = type(m["model-id"]) == "string" and matchModel(m["model-id"]) ~= nil,
-                  more = pages > 1 and ("More models (page " .. (matching.page % pages + 1) .. " of " .. pages .. ")") or nil}
-    matching.glowing = {}
-    for i = 1, math.min(size, #list - first) do
-        local fig = list[first + i]
-        local gains, loses = changes(fig.desc, describe(m))
-        view.rows[i] = {fig = fig, color = MATCH_COLORS[i], name = plainName(fig), gains = gains, loses = loses}
-        fig.obj.highlightOn(MATCH_COLORS[i])
-        matching.glowing[i] = fig.obj
+    for _, f in ipairs(b.rules.figs) do
+        if f.obj ~= nil and (sendBack or b.r.at[f] ~= "grave") then moveModel(f.obj, f.pos) end
     end
-    matching.view, listMode = view, "match"
-    setStatus("Which model is " .. name .. "? Its new rules are in the list below. Click the row in the colour the right model "
-        .. "glows in (point at a model to see its current rules). Nothing changes before the last answer.")
+    for _, obj in pairs(b.objs) do
+        if obj ~= nil then obj.destruct() end
+    end
+    self.setLock(b.wasLocked)
+    blocks.board = nil
+    if sendBack then removeBoard() end
+    saveState()
+    render()
+    return b
 end
 
--- Every id carries the number of its question, so a double click can't answer the next one too.
-local function answerMatch(step, answer, player)
-    if not matching or tonumber(step) ~= #matching.answers + 1 then return end
-    matching.answers[#matching.answers + 1] = answer
-    matching.page = 0
-    nextMatch(player)
+-- After loading a game that was saved with the board open: the incoming models' data isn't saved,
+-- so the board is cleared away and the player's models go back. data = what onSave wrote.
+function restoreBoard(data)
+    blocks.board = nil
+    removeBoard()
+    for _, f in ipairs(data.figs or {}) do
+        local obj = getObjectFromGUID(f.g)
+        if obj ~= nil then moveModel(obj, {x = f.x, y = f.y, z = f.z}) end
+    end
+    self.setLock(data.locked == true)
+    saveState()
 end
 
-function ACTIONS.matchnew(step, player) answerMatch(step, "new", player) end
-function ACTIONS.matchskip(step, player) answerMatch(step, "skip", player) end
-function ACTIONS.matchrest(step, player) answerMatch(step, "rest", player) end
+-- A model was let go somewhere. Off the board, or where it can't be, it goes back to its place.
+local function droppedPiece(obj)
+    local rules, L, at, guid = board.rules, board.L, board.r.at, obj.getGUID()
+    local member, fig = nil, nil
+    for _, m in ipairs(rules.ms) do if board.objs[m] ~= nil and board.objs[m].getGUID() == guid then member = m end end
+    for _, f in ipairs(rules.figs) do if f.obj ~= nil and f.obj.getGUID() == guid then fig = f end end
+    local piece = member or fig
+    if not piece then return end
 
-function ACTIONS.matchpick(arg, player)   -- "<question>:<row>"
-    local colon = string.find(arg or "", ":", 1, true)
-    local c = matching and colon and matching.view.rows[tonumber(string.sub(arg, colon + 1))]
-    if not c then return end
-    if c.fig.obj == nil then nextMatch(player) return end   -- deleted meanwhile: show what's left
-    answerMatch(string.sub(arg, 1, colon - 1), c.fig, player)
+    local l, s = self.positionToLocal(obj.getPosition()), self.getScale()
+    local ax, top = areaOrigin()
+    local x, z = -l.x * s.x - ax - board.x, top + l.z * s.z - board.z
+    local function over(b) return x >= b.x - 0.2 and x <= b.x + b.w + 0.2 and z >= b.z - 0.2 and z <= b.z + b.h + 0.2 end
+
+    -- Leaving Compare gives a piece back the pin it had, unless it's placed below.
+    local function leaveCompare()
+        local was = board.was
+        if type(was) == "table" then   -- the model it stood beside may be gone, dead or taken by now
+            local free = board.r.at[was] == "alive"
+            for _, m in ipairs(rules.ms) do free = free and rules.pins[m] ~= was end
+            if not free then was = "incoming" end
+        end
+        if board.compare then rules.pins[board.compare] = was end
+        board.compare, board.was = nil, nil
+    end
+    if over(L.cmp) then
+        if board.compare ~= piece then
+            leaveCompare()
+            board.compare, board.was = piece, rules.pins[piece]
+            if member then rules.pins[member] = "incoming" end   -- not decided while it's looked at
+        end
+    else
+        if board.compare == piece then leaveCompare() end
+        if member then
+            if over(L.alive) then
+                local tile = L.tileAt(x, z)
+                for _, f in ipairs(rules.figs) do
+                    local slot = board.slot[f]
+                    if at[f] == "alive" and f.obj ~= nil and slot and slot.section == "alive" and slot.i == tile then
+                        placeOnBoard(rules, member, f)
+                    end
+                end
+            elseif over(L.recruit) then
+                placeOnBoard(rules, member, "recruit")
+            elseif over(L.incoming) and (at[member] ~= "incoming" or rules.pins[member]) then
+                placeOnBoard(rules, member, "incoming")
+            end
+        elseif over(L.grave) or (over(L.alive) and at[fig] ~= "alive") then
+            local where, n = over(L.grave) and "grave" or "alive", 0
+            for _, f in ipairs(rules.figs) do if f ~= fig and at[f] == where then n = n + 1 end end
+            if n < (where == "grave" and L.graves or L.tiles) then
+                placeOnBoard(rules, fig, where)
+            else
+                setStatus("No room there.")
+            end
+        elseif over(L.same) then
+            for _, m in ipairs(rules.ms) do
+                if rules.home[m] == fig then placeOnBoard(rules, fig, nil) end
+            end
+        end
+    end
+    refreshBoard(piece)
 end
 
-function ACTIONS.matchmore(_, player)
-    if not matching then return end
-    matching.page = matching.page + 1
-    nextMatch(player)
+-- Every drop on the table arrives here, so without a board it costs nothing.
+function onObjectDrop(player_color, obj)
+    if not board or not board.L or busy or obj == nil then return end
+    local ok, err = pcall(droppedPiece, obj)
+    if not ok then setStatus("Error: " .. tostring(err)) end
 end
 
-function ACTIONS.matchback(step, player)
-    if not matching or tonumber(step) ~= #matching.answers + 1 or #matching.answers == 0 then return end
-    table.remove(matching.answers)
-    matching.page = 0
-    nextMatch(player)
+function ACTIONS.boarddone(_, player)
+    if not board or not notBusy() then return end
+    refreshBoard()   -- something may have been deleted since the last move
+    local r = board.r
+    local b = closeBoard(false)
+    applyUpdate({warband = b.warband, others = b.others, ignored = b.ignored, looks = b.items, after = removeBoard}, r, player)
 end
 
-function ACTIONS.matchcancel()
-    closeMatching()
-    setStatus("Update cancelled, nothing was changed. The code is kept: press Update warband to start again.")
+-- The warning beside Done while the mouse is on it. The text is always in the panel, only hidden:
+-- drawing the panel again would replace the button under the mouse.
+local function showWarning(on)
+    if board and board.L then pcall(function() self.UI.setAttribute("boardwarn", "active", on and "true" or "false") end) end
 end
+function ui_doneEnter() showWarning(true) end
+function ui_doneExit() showWarning(false) end
+
+function ACTIONS.boardcancel()
+    if not board or not notBusy() then return end
+    closeBoard(true)
+    setStatus("Cancelled: nothing was changed, all models are back where they stood. The code is kept: press Update warband to "
+        .. "start again.")
+end
+
+end   -- of the comparison board
 
 function ACTIONS.updatego(_, player)
     if not notBusy() or not index or not blocks.update then return end
+    if board then
+        setStatus("Finish the comparison board first (Done or Cancel).")
+        return
+    end
     local warband = decodeWarband(updateText)
     if not warband or #warband.models == 0 then
         updateText = ""
@@ -2287,15 +2665,31 @@ function ACTIONS.updatego(_, player)
         end
         local match = matchFigures(figures, warband.models)
         for _, f in ipairs(renamed) do match.figs[#match.figs + 1] = f end
-        matching = {warband = warband, others = others, ignored = ignored, match = match, answers = {}, page = 0, glowing = {}}
-        nextMatch(player)   -- goes straight on if there is nothing to ask
+        local changed = #match.figs + #match.ms
+        for _, p in ipairs(match.pairs) do if not p.exact then changed = changed + 1 end end
+        if changed == 0 then
+            updateText = ""
+            setStatus("Nothing to update: all " .. #match.pairs .. " models of " .. wname .. " are as in the code.")
+            return
+        end
+        openBoard({warband = warband, others = others, ignored = ignored, match = match})
     end)
 end
 
 -- ============ SAVE / LOAD ============
+-- Of an open board only what is needed to clear it away (see restoreBoard).
+local function savedBoard()
+    if not board then return nil end
+    local figs = {}
+    for _, f in ipairs(board.rules.figs) do
+        if f.obj ~= nil then figs[#figs + 1] = {g = f.obj.getGUID(), x = f.pos.x, y = f.pos.y, z = f.pos.z} end
+    end
+    return {figs = figs, locked = board.wasLocked}
+end
+
 function onSave()
     return JSON.encode({token = token, blocks = blocks, f = sel.f, sub = sel.sub, extendOn = extendOn, extendF = extendF,
-                        scriptsOn = scriptsOn, homebrewOn = homebrewOn})
+                        scriptsOn = scriptsOn, homebrewOn = homebrewOn, board = savedBoard()})
 end
 
 -- Each step runs protected and reports its name, so a failure in TTS says where it happened
@@ -2321,6 +2715,9 @@ function onLoad(saved_data)
                 extendOn, extendF = data.extendOn == true, data.extendF
                 if data.scriptsOn == false then scriptsOn = false end
                 if type(data.homebrewOn) == "table" then homebrewOn = data.homebrewOn end
+                blocks.board = nil
+                -- The other objects may still be loading.
+                if type(data.board) == "table" then Wait.frames(function() restoreBoard(data.board) end, 60) end
             end
         end
     end)

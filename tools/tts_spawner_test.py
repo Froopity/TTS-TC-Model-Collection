@@ -411,30 +411,60 @@ end return i""")
     time.sleep(2)
     t.check("update: a bad code changes nothing", models() == before and "a warband code" in status(), status())
 
-    # The two Twins both changed, and Other and Fresh could be renamed models: the console asks.
+    # The board shows seven incoming models: three suggested, four undecided (both Twins, Other, Fresh).
     def click(action):
         t.lua(f"ui_click(nil, nil, '{action}') return 0", guid=hub)
-        time.sleep(1)
+        time.sleep(2)
 
-    def question():
-        found = re.search(r">Match models \((.*?)\)<", t.lua("return self.UI.getXml()", guid=hub) or "")
-        return found.group(1) if found else ""
+    def incoming():
+        """The board's incoming models: (name, gear) and whether a model stands beside each."""
+        return t.lua("""local r = {}
+for _, o in ipairs(getAllObjects()) do
+    if o.hasTag('TCM_Board_Piece') and string.find(o.getName(), 'TCMU ', 1, true) then r[#r + 1] = o.getGUID() end
+end return r""") or []
+
+    def drop(what, gear, where):
+        """Puts the incoming model with this name and gear at a place (Lua giving hub-relative x, y
+        in inches from the hub's centre) and reports the drop, as TTS does for a player."""
+        t.lua(f"""local hub = getObjectFromGUID('{hub}')
+local s, state = hub.getScale(), JSON.decode(hub.script_state)
+local bx, by = 7.2 + state.blocks.board.x, 1.5 - state.blocks.board.z
+local function at(o) local l = hub.positionToLocal(o.getPosition()) return -l.x * s.x, -l.z * s.z end
+for _, o in ipairs(getAllObjects()) do
+    if o.hasTag('TCM_Board_Piece') and string.find(o.getName(), 'TCMU {what}', 1, true)
+        and string.find(o.getDescription(), '{gear}', 1, true) then
+        local x, y = {where}
+        local w = hub.positionToWorld(Vector(-x / s.x, 0, -y / s.z))
+        o.setPosition({{w.x, w.y + 4, w.z}})
+        hub.call('onObjectDrop', 'White', o)
+        return 1
+    end
+end return 0""")
+        time.sleep(2)
 
     press(second)
-    asked = wait_for(lambda: "Which model is" in status(), timeout=60)
-    time.sleep(1)
-    t.check("match: asks, nothing changed yet", asked and question() == "1 of 4" and models() == before, question())
-    click("matchcancel")
-    t.check("match: Cancel changes nothing", question() == "" and models() == before, status())
+    wait_for(lambda: "The board to the right" in status(), timeout=60)
+    time.sleep(3)
+    t.check("board: opens with every change, nothing written yet", len(incoming()) == 7
+            and [m["gear"] for m in models()["Changed"]] == ["GearOld"], incoming())
+    click("boardcancel")
+    now = models()
+    t.check("board: Cancel puts everything back unchanged", not incoming() and now == before, now)
     click("updatego")   # the code is kept
-    wait_for(lambda: "Which model is" in status(), timeout=20)
-    time.sleep(1)
-    click("matchpick:1:1")
-    t.check("match: the other Twin follows from the first", question() == "2 of 3" and models() == before, question())
-    click("matchrest:2")
+    wait_for(lambda: "The board to the right" in status(), timeout=30)
+    time.sleep(3)
+    for twin, gear in zip(before["Twin"], ("GearOld", "GearNew")):
+        drop("Twin", gear, f"(function() local x, y = at(getObjectFromGUID('{twin['guid']}')) return x + 1.6, y end)()")
+    # New recruits: below Survivors, whose left edge is where the leftmost of these stands.
+    guids = ", ".join(f"'{m['guid']}'" for name, ms in before.items() if name != "Other" for m in ms)
+    recruits = ("(function() local lx = nil for _, g in ipairs({" + guids + "}) do local x = at(getObjectFromGUID(g)) "
+                "lx = math.min(lx or x, x) end return lx + 0.3, by - state.blocks.board.d + 1.2 end)()")
+    drop("Other", "GearNew", recruits)
+    drop("Fresh", "GearNew", recruits)
+    click("boarddone")
     wait_for(lambda: "Updated" in status(), timeout=60)
     wait_for(lambda: total() == 9, timeout=20)
-    time.sleep(1)
+    time.sleep(3)
     after = models()
 
     def updated(name):
@@ -447,9 +477,12 @@ end return i""")
     other = after.get("Other", [])
     t.check("update: another warband's model is left alone, the member spawned",
             len(other) == 2 and before["Other"][0] in other, other)
-    t.check("update: a member missing from the code stays as it is", after.get("Gone") == before["Gone"], after.get("Gone"))
+    gone = after.get("Gone", [])
+    t.check("update: a member missing from the code moves to the graveyard, otherwise as it was",
+            len(gone) == 1 and dict(gone[0], x=0, z=0) == dict(before["Gone"][0], x=0, z=0)
+            and (gone[0]["x"], gone[0]["z"]) != (before["Gone"][0]["x"], before["Gone"][0]["z"]), gone)
     twins = after.get("Twin", [])
-    t.check("match: both Twins keep their models and get the new equipment",
+    t.check("board: both Twins keep their models and get the new equipment",
             [m["guid"] for m in twins] == [m["guid"] for m in before["Twin"]]
             and sorted(m["gear"] for m in twins) == ["GearNew", "GearOld"], twins)
     fresh = after.get("Fresh", [])
