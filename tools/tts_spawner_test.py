@@ -18,6 +18,7 @@ import copy
 import functools
 import http.server
 import json
+import re
 import sys
 import threading
 import time
@@ -410,7 +411,27 @@ end return i""")
     time.sleep(2)
     t.check("update: a bad code changes nothing", models() == before and "a warband code" in status(), status())
 
+    # The two Twins both changed, and Other and Fresh could be renamed models: the console asks.
+    def click(action):
+        t.lua(f"ui_click(nil, nil, '{action}') return 0", guid=hub)
+        time.sleep(1)
+
+    def question():
+        found = re.search(r">Match models \((.*?)\)<", t.lua("return self.UI.getXml()", guid=hub) or "")
+        return found.group(1) if found else ""
+
     press(second)
+    asked = wait_for(lambda: "Which model is" in status(), timeout=60)
+    time.sleep(1)
+    t.check("match: asks, nothing changed yet", asked and question() == "1 of 4" and models() == before, question())
+    click("matchcancel")
+    t.check("match: Cancel changes nothing", question() == "" and models() == before, status())
+    click("updatego")   # the code is kept
+    wait_for(lambda: "Which model is" in status(), timeout=20)
+    time.sleep(1)
+    click("matchpick:1:1")
+    t.check("match: the other Twin follows from the first", question() == "2 of 3" and models() == before, question())
+    click("matchrest:2")
     wait_for(lambda: "Updated" in status(), timeout=60)
     wait_for(lambda: total() == 9, timeout=20)
     time.sleep(1)
@@ -427,7 +448,10 @@ end return i""")
     t.check("update: another warband's model is left alone, the member spawned",
             len(other) == 2 and before["Other"][0] in other, other)
     t.check("update: a member missing from the code stays as it is", after.get("Gone") == before["Gone"], after.get("Gone"))
-    t.check("update: ambiguous duplicates are left alone, none spawned", after.get("Twin") == before["Twin"], after.get("Twin"))
+    twins = after.get("Twin", [])
+    t.check("match: both Twins keep their models and get the new equipment",
+            [m["guid"] for m in twins] == [m["guid"] for m in before["Twin"]]
+            and sorted(m["gear"] for m in twins) == ["GearNew", "GearOld"], twins)
     fresh = after.get("Fresh", [])
     t.check("update: the new member is spawned with the warband memo",
             len(fresh) == 1 and fresh[0]["memo"].endswith("|warband/tcmupdate") and fresh[0]["gear"] == "GearNew", fresh)

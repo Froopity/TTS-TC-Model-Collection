@@ -93,6 +93,8 @@ local function newObject(o)
     o.getDescription = function() return o.desc or "" end
     o.setDescription = function(v) o.desc = v end
     o.getPosition = function() return Vector(o.pos.x, o.pos.y, o.pos.z) end
+    o.highlightOn = function(c) o.glow = c end
+    o.highlightOff = function() o.glow = nil end
     o.hasTag = function(t) return o.tags[t] == true end
     o.addTag = function(t) o.tags[t] = true end
     o.removeTag = function(t) o.tags[t] = nil end
@@ -191,6 +193,21 @@ local function update(c)
     ui_click({color = "Red"}, nil, "updatego")
     settle()
 end
+-- The Match models questions. A row's mark has the colour its model glows in.
+local function asks() return xml:match(">Match models %((.-)%)<") end
+local function press(id) ui_click({color = "Red"}, nil, id) settle() end
+local function answer(what) press("match" .. what .. ":" .. asks():match("^%d+")) end
+local function rowOf(o)
+    local want = o.glow and string.format("#%02X%02X%02X", math.floor(o.glow[1] * 255), math.floor(o.glow[2] * 255), math.floor(o.glow[3] * 255))
+    local at = want and xml:find('color="' .. want .. '"', 1, true)
+    return at and xml:match('id="matchpick:(%d+:%d+)"', at)
+end
+local function pick(o) press("matchpick:" .. (rowOf(o) or error("no row for this model"))) end
+local function glowing()
+    local n = 0
+    for _, o in ipairs(objects) do if o.glow then n = n + 1 end end
+    return n
+end
 local function blocks()
     local n, b = 0, JSON.decode(onSave()).blocks
     for k in pairs(b) do if k ~= "update" then n = n + 1 end end
@@ -244,7 +261,11 @@ end
 offline["config/equipment.json"] = true   -- already loaded by the import: must not matter
 bob.memo, cid.memo, dan.memo = "", "othertoken|warband/1", memo:gsub("warband/1", "warband/2")
 local state, pos = ann.state, ann.pos
+before = snapshot()
 update(new)
+check("match: a new member and an unmatched model: asks, nothing changed yet", asks() == "1 of 2" and snapshot() == before, status())
+answer("rest")
+check("match: the rest as new ends it", not asks() and glowing() == 0)
 offline = {}
 check("update: changed equipment, same object and state", named("Ann")[1] == ann and has(ann, "Sword") and not has(ann, "Club")
     and ann.state == state and ann.pos == pos)
@@ -303,10 +324,137 @@ toArea(y)
 update(code(1, {yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Club")}))
 check("duplicates: unchanged ones pair, the last one left is the changed one", #figures() == 3 and has(y[1], "Club")
     and has(y[2], "Spear") and has(y[3], "Sword"), status())
+check("duplicates: that guess is in the report", status():find("assumed the same model: Yeoman.", 1, true), status())
+
+-- Case 1: two changed. y has Club, Spear, Sword; Club stays.
+local two = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Mace"), yeoman("Yeoman", "Pike")})
 before = snapshot()
-update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Mace"), yeoman("Yeoman", "Pike")}))
-check("duplicates: two changed are left alone, none spawned", snapshot() == before
-    and status():find("Can't tell apart, unchanged: Yeoman [2 here, 2 in the code]", 1, true), status())
+update(two)
+check("two changed: asks with both models, each in its own colour", asks() == "1 of 2" and glowing() == 2 and not y[1].glow
+    and rowOf(y[2]) ~= rowOf(y[3]), asks())
+check("two changed: the rows show what would change", xml:find(">Gains Mace<", 1, true)
+    and xml:find(">Loses Spear<", 1, true) and xml:find(">Loses Sword<", 1, true))
+check("two changed: the member's stats, keywords and equipment are shown", xml:find(">6&quot; | Mel. +0D | Ran. +0D | Arm. 0<", 1, true)
+    and xml:find(">ELITE<", 1, true) and xml:find(">Mace<", 1, true) and not xml:find(">Pike<", 1, true))
+check("two changed: nothing changes while asking", snapshot() == before)
+press("matchcancel")
+check("cancel: nothing changed, nothing glows, code kept", snapshot() == before and not asks() and glowing() == 0
+    and xml:find("Your last code is kept", 1, true), status())
+press("updatego")
+check("cancel: Update warband starts again", asks() == "1 of 2", asks())
+press("settings")
+check("other icons end the questions", not asks() and glowing() == 0 and snapshot() == before and xml:find("Model scripts", 1, true))
+press("settings")
+press("updatego")
+local row = "matchpick:" .. rowOf(y[3])
+press(row)
+check("two changed: the second one follows from the first", not asks() and has(y[2], "Pike") and has(y[3], "Mace")
+    and #figures() == 3, status())
+press(row)
+check("a late click does nothing", not asks() and has(y[3], "Mace"))
+
+-- Skip, Back and double clicks.
+local three = code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow"), yeoman("Yeoman", "Whip")})
+before = snapshot()
+update(three)
+ui_click(nil, nil, "matchskip:1") ui_click(nil, nil, "matchskip:1")
+settle()
+check("a double click answers one question", asks() == "2 of 3", asks())
+answer("back")
+check("back: asks the first again", asks() == "1 of 3" and glowing() == 3, asks())
+pick(y[1])
+check("a picked model isn't offered again", asks() == "2 of 3" and not y[1].glow and glowing() == 2, asks())
+answer("back")
+check("back: a picked model is offered again", y[1].glow ~= nil and glowing() == 3)
+answer("skip") answer("skip") answer("skip")
+check("skip: nothing changed or spawned, reported", snapshot() == before and status():find("Skipped: Yeoman x3.", 1, true), status())
+
+-- Case 2: more models than members. Case 3: more members than models.
+update(code(1, {yeoman("Yeoman", "Net")}))
+pick(y[2])
+check("more models: only the picked one changes", has(y[2], "Net") and has(y[1], "Club") and has(y[3], "Mace") and #figures() == 3
+    and status():find("Not in the code: Yeoman x2.", 1, true), status())
+fresh()
+import(code(1, {yeoman("Yeoman", "Club")}))
+y = named("Yeoman")
+toArea(y)
+update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
+pick(y[1])
+check("more members: the picked one is updated, the other spawned", has(y[1], "Axe") and #figures() == 2, status())
+fresh()
+import(code(1, {yeoman("Yeoman", "Club")}))
+y = named("Yeoman")
+toArea(y)
+update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
+answer("new")
+check("more members: first one new, the other gets the model", has(y[1], "Bow") and #figures() == 2, status())
+fresh()
+import(code(1, {yeoman("Yeoman", "Club")}))
+y = named("Yeoman")
+toArea(y)
+update(code(1, {yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Bow")}))
+answer("skip")
+check("skip: the next of the same kind is still asked", asks() == "2 of 2" and y[1].glow ~= nil, asks())
+press("matchcancel")
+
+-- Case 5: renamed. Case 6: renamed and promoted. Case 7: renamed by hand in TTS.
+fresh()
+import(code(1, {yeoman("Yeoman", "Club"), yeoman("Bob", "Club"), yeoman("Cid", "Club")}))
+y, bob, cid = named("Yeoman")[1], named("Bob")[1], named("Cid")[1]
+toArea(figures())
+cid.nick = "[b]Cid[/b] the\nBrave"
+update(code(1, {yeoman("Ismael", "Club"), member("Lieutenant", "Lieutenant", "md_lieutenant", {"Sword"}), yeoman("Cid", "Club")}))
+check("renamed: all unmatched models are offered", asks() == "1 of 3" and glowing() == 3 and xml:find(">Cid the<", 1, true), asks())
+check("renamed: same equipment is said so", xml:find("Same equipment and abilities", 1, true))
+pick(y) pick(bob) pick(cid)
+check("renamed: each keeps its model, none spawned", #figures() == 3 and named("Ismael")[1] == y and named("Lieutenant")[1] == bob
+    and named("Cid")[1] == cid, status())
+cid.nick = "Cid"
+toArea({cid})
+bob.pos, y.pos = Vector(50, 1, 50), Vector(50, 1, 50)
+update(code(1, {yeoman("Cid", "Axe")}))
+check("renamed by hand: enough to know the warband", asks() == "1 of 1", status())
+pick(cid)
+check("renamed by hand: gets its name back", named("Cid")[1] == cid and has(cid, "Axe"))
+
+-- Case 8: identical models, one changed.
+fresh()
+import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club")}))
+y = named("Yeoman")
+toArea(y)
+local twinCode = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club"), yeoman("Yeoman", "Sword")})
+for i = 1, 3 do
+    update(twinCode)
+    check("twins: all three are offered (" .. i .. ")", asks() == "1 of 1" and glowing() == 3, status())
+    pick(y[i])
+    local clubs = 0
+    for _, o in ipairs(y) do if has(o, "Club") then clubs = clubs + 1 end end
+    check("twins: only the picked one changes (" .. i .. ")", has(y[i], "Sword") and clubs == 2 and #figures() == 3, status())
+    y[i].desc = y[i % 3 + 1].desc
+end
+update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Club")}))
+check("twins: one only removed: not asked", not asks() and status():find("Not in the code: Yeoman.", 1, true), status())
+
+-- More models than colours.
+fresh()
+local crowd = {}
+for i = 1, 11 do crowd[i] = yeoman("Yeoman", "Gear" .. i) end
+import(code(1, crowd))
+y = named("Yeoman")
+toArea(y)
+update(code(1, {yeoman("Yeoman", "Net")}))
+check("pages: as many models as colours on the first", glowing() == 8 and xml:find("page 1 of 2", 1, true), glowing())
+answer("more")
+check("pages: the rest on the second", glowing() == 3 and asks() == "1 of 1", glowing())
+local late
+for _, o in ipairs(y) do if o.glow then late = o end end
+pick(late)
+check("pages: a model of the second page can be picked", has(late, "Net") and #figures() == 11 and glowing() == 0)
+
+-- An extra one when the others are unchanged.
+fresh()
+import(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Sword")}))
+toArea(figures())
 update(code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Sword")}))
 check("duplicates: an extra one is new when the others are unchanged", #figures() == 4, #figures())
 
@@ -317,9 +465,11 @@ toArea(figures())
 local lieutenant = function(name) return member(name, "Lieutenant", "md_lieutenant", {"Sword"}) end
 ann, bob = named("Ann")[1], named("Bob")[1]
 update(code(1, {lieutenant("Ann"), lieutenant("Bob"), member("Bob", "Trench Cleric", "md_trenchcleric"), lieutenant("")}))
+check("name only: Bob isn't unique: asked, the same name first", asks() == "1 of 3" and rowOf(bob) == "1:1", asks())
+pick(bob) answer("rest")
 check("name only: a promoted member keeps its model", #named("Ann") == 1 and ann.nick:find("(Lieutenant)", 1, true))
-check("name only: not when the name isn't unique", #named("Bob") == 1 and has(bob, "Club") and status():find("Can't tell apart", 1, true), status())
-check("name only: an empty name matches nothing, its member is new", #figures() == 4, #figures())
+check("name only: Bob's model is the picked one, the other Bob is new", #named("Bob") == 2 and bob.nick:find("(Lieutenant)", 1, true), status())
+check("name only: an empty name matches nothing, its member is new", #figures() == 5, #figures())
 
 -- Not in the catalog, and downloads that fail.
 fresh()
@@ -360,6 +510,170 @@ settle()
 before = snapshot()
 update(code(1, {yeoman("Member with a long name 1", "Sword")}))
 check("equipment not loaded: nothing changes", snapshot() == before and status():find("equipment details", 1, true), status())
+
+-- ============ COMPARISON BOARD: RULES ============
+-- The codes in tests/, played as moves on the board. The rules are local functions, so the script
+-- is loaded with a line behind it that hands them out.
+offline = {}
+objects = {}
+local function readFile(path) local f = assert(io.open(path, "rb")) local text = f:read("a") f:close() return text end
+local R = assert(load(readFile("tts/spawner.lua") .. "\nreturn {decode = decodeWarband, read = readFigures, match = matchFigures, "
+    .. "new = newBoard, place = placeOnBoard, sort = sortBoard}", "@tts/spawner.lua"))()
+onLoad("")
+settle()
+import(readFile("tests/00-base.txt"))
+local baseObjects = figures()
+
+-- A board for a code: b, its result r (refreshed by move), and pieces by name or gear.
+local function board(file, text)
+    local warband = R.decode(text or readFile("tests/" .. file .. ".txt"))
+    local figs, renamed = R.read(baseObjects, "update-test")
+    local match = R.match(figs, warband.models)
+    for _, f in ipairs(renamed) do match.figs[#match.figs + 1] = f end
+    local B = {b = R.new(match), match = match}
+    B.r = R.sort(B.b)
+    function B.move(piece, where) R.place(B.b, assert(piece), where) B.r = R.sort(B.b) end
+    function B.at(piece) return B.r.at[piece] end
+    function B.fig(gear, nth)
+        for _, f in ipairs(B.b.figs) do
+            if f.desc:find(gear, 1, true) then
+                nth = (nth or 1) - 1
+                if nth == 0 then return f end
+            end
+        end
+    end
+    return B
+end
+
+local B = board("01-several-changed")
+local m1, m2, flame, shotgun = B.b.ms[1], B.b.ms[2], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
+check("board 1: two incoming, two alive, nothing moves yet", #B.b.ms == 2 and #B.b.figs == 2 and B.at(m1) == "incoming"
+    and B.at(flame) == "alive" and not B.r.ready)
+B.move(m1, shotgun)
+check("board 1: the other pair follows", B.at(m2) == flame and B.r.ready and #B.r.pairs == 2)
+B.move(m1, "incoming")
+check("board 1: taking it back takes the other back too", B.at(m1) == "incoming" and B.at(m2) == "incoming" and not B.r.ready)
+B.move(m1, flame)
+B.move(m2, flame)
+check("board 1: a second one on the same model sends the first back", B.at(m2) == flame and B.at(m1) == "incoming")
+B.move(m1, "recruit")
+check("board 1: both decided, the other model is dead", B.at(shotgun) == "grave" and B.r.ready and #B.r.new == 1 and #B.r.gone == 1)
+B.move(shotgun, "alive")
+check("board 1: moved back to Alive it is kept", B.at(shotgun) == "alive" and B.r.ready and B.r.kept[1] == shotgun and #B.r.gone == 0)
+
+B = board("02-more-models-than-members")
+m1, flame, shotgun = B.b.ms[1], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
+B.move(m1, shotgun)
+check("board 2: the survivor gets the update, the other is dead", B.at(flame) == "grave" and B.r.ready and B.r.pairs[1].fig == shotgun)
+B = board("02-more-models-than-members")
+m1, flame, shotgun = B.b.ms[1], B.fig("Flamethrower"), B.fig("Automatic Shotgun")
+B.move(flame, "grave")
+check("board 2: burying one gives the other the update", B.at(m1) == shotgun and B.r.ready)
+B.move(shotgun, "grave")
+check("board 2: burying both makes the member a recruit", B.at(m1) == "recruit" and B.r.ready and #B.r.gone == 2)
+B.move(shotgun, "alive")
+check("board 2: digging one up again undoes that", B.at(m1) == shotgun and B.r.ready)
+B.move(m1, "incoming")
+check("board 2: a member put back in Incoming stays there", B.at(m1) == "incoming" and not B.r.ready)
+
+B = board("03-more-members-than-models")
+local ms = B.b.ms
+B.move(ms[1], B.fig("Flamethrower"))
+check("board 3: two still open for one model: nothing guessed", B.at(ms[2]) == "incoming" and B.at(ms[3]) == "incoming")
+B.move(ms[3], B.fig("Automatic Shotgun"))
+check("board 3: no model left: the last one is a recruit", B.at(ms[2]) == "recruit" and B.r.ready)
+B = board("03-more-members-than-models")
+ms = B.b.ms
+B.move(ms[2], "recruit")
+B.move(ms[1], B.fig("Automatic Shotgun"))
+check("board 3: a recruit first, then the last pair follows", B.at(ms[3]) == B.fig("Flamethrower") and B.r.ready)
+
+B = board("04-promoted-name-not-unique")
+ms = B.b.ms
+B.move(ms[1], B.fig("Submachine Gun"))
+check("board 4: another type isn't guessed, not even as the last one", B.at(ms[2]) == "incoming" and not B.r.ready)
+B.move(ms[2], B.fig("Shotgun"))
+check("board 4: placed by hand", B.r.ready and #B.r.pairs == 2 and #B.r.gone == 0)
+
+for _, file in ipairs({"05-renamed", "06-renamed-and-promoted"}) do
+    B = board(file)
+    local m, f = B.b.ms[1], B.b.figs[1]
+    check("board " .. file .. ": asked", #B.b.ms == 1 and #B.b.figs == 1 and B.at(m) == "incoming")
+    B.move(m, "recruit")
+    check("board " .. file .. ": as a recruit the old model is dead", B.at(f) == "grave" and B.r.ready)
+    B.move(m, f)
+    check("board " .. file .. ": beside the model it is that one", B.at(m) == f and B.at(f) == "alive" and #B.r.gone == 0)
+end
+
+local bobObject = named("Bob")[1]
+local bobName = bobObject.nick
+bobObject.nick = "Big Bob"
+B = board("07-renamed-by-hand")
+B.move(B.b.ms[1], B.b.figs[1])
+check("board 7: a model renamed by hand can be matched", B.b.figs[1].obj == bobObject and B.r.ready and #B.r.pairs == 1)
+bobObject.nick = bobName
+
+for i = 1, 2 do
+    B = board("08a-identical-one-changed")
+    local m, f, other = B.b.ms[1], B.b.figs[i], B.b.figs[3 - i]
+    check("board 8a: both twins are there, one incoming, no guess", #B.b.figs == 2 and #B.b.ms == 1 and not B.r.ready)
+    B.move(m, f)
+    check("board 8a: the other twin stays as it is, not dead (" .. i .. ")", B.at(other) == "alive" and #B.r.gone == 0
+        and #B.r.kept == 0 and #B.r.pairs == 2 and B.r.ready)
+end
+B.move(B.b.figs[1], "grave")
+B.move(B.b.figs[2], "grave")
+check("board 8a: both buried: both members are recruits", #B.r.new == 2 and #B.r.gone == 2 and B.r.ready)
+B = board("08b-identical-one-removed")
+check("board 8b, 9: nothing to ask", #B.match.ms == 0 and #board("09-dead-and-recruited").match.ms == 0)
+
+-- Random moves on a board with everything at once: whatever a player does, every piece has one
+-- place, the player's own choices hold, and Done accounts for every member and model once.
+math.randomseed(7)
+local bad = nil
+for round = 1, 300 do
+    local files = {"01-several-changed", "02-more-models-than-members", "03-more-members-than-models",
+                   "04-promoted-name-not-unique", "08a-identical-one-changed"}
+    B = board(files[round % #files + 1])
+    if round % 2 == 0 then   -- more open pieces: this file's and the renamed ones
+        for _, extra in ipairs({"05-renamed", "06-renamed-and-promoted"}) do
+            local E = board(extra)
+            B.b.ms[#B.b.ms + 1] = E.b.ms[1]
+            B.b.figs[#B.b.figs + 1] = E.b.figs[1]
+        end
+        B.r = R.sort(B.b)
+    end
+    for _ = 1, 12 do
+        local piece, where
+        if math.random() < 0.7 then
+            piece = B.b.ms[math.random(#B.b.ms)]
+            where = ({"recruit", "incoming", B.b.figs[math.random(#B.b.figs)]})[math.random(3)]
+        else
+            piece, where = B.b.figs[math.random(#B.b.figs)], math.random() < 0.5 and "alive" or "grave"
+        end
+        B.move(piece, where)
+        if B.at(piece) ~= where then bad = "the last move doesn't hold" end
+        local seen, count = {}, 0
+        for _, p in ipairs(B.r.pairs) do
+            if seen[p.fig] or seen[p.m] or B.at(p.fig) ~= "alive" then bad = "a model or member used twice, or a dead one" end
+            seen[p.fig], seen[p.m], count = true, true, count + 2
+        end
+        for _, list in ipairs({B.r.new, B.r.gone, B.r.kept}) do
+            for _, x in ipairs(list) do
+                if seen[x] then bad = "in two lists" end
+                seen[x], count = true, count + 1
+            end
+        end
+        local open = 0
+        for _, m in ipairs(B.b.ms) do if B.at(m) == "incoming" then open = open + 1 end end
+        if B.r.ready ~= (open == 0) then bad = "ready is wrong" end
+        if count + open ~= #B.b.ms + #B.b.exact + #B.b.figs then bad = "a piece is missing" end
+        for x, pin in pairs(B.b.pins) do
+            if B.at(x) ~= pin then bad = "an earlier choice was overruled" end
+        end
+    end
+end
+check("board: 3600 random moves keep every rule", not bad, bad)
 
 print("\n" .. passed .. " passed, " .. failed .. " failed")
 os.exit(failed == 0 and 0 or 1)
