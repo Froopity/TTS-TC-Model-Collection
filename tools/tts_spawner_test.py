@@ -7,13 +7,14 @@ Serves this repo folder on http://127.0.0.1:8765 and spawns its own test hub run
 local tts/spawner.lua pointed at it, so it tests the local catalog and scripts before anything
 is pushed. Checks: catalog load, spawning a unit (platform, label, models with tag, memo,
 stripped model script, faction), reload keeps the unit, clicking it again removes it, warband
-import (legacy/example-export-new-antioch.json and example-export-synod.json), the Extend UI area, and Clear all (skipped if
+import (legacy/example-export-new-antioch.json and example-export-synod.json), the Extend UI area, Update warband, and Clear all (skipped if
 other spawned objects are on the table: Clear all removes every spawned object), and the
 automatic update (an older version replaces itself on load). Removes
 everything it made unless --keep is given.
 """
 
 import argparse
+import copy
 import functools
 import http.server
 import json
@@ -50,7 +51,11 @@ def serve():
 
 def warband_code(sample="example-export-new-antioch.json"):
     """The converter page's code (docs/index.html makeCode) for a sample export in legacy/."""
-    exp = json.loads((ROOT / "legacy" / sample).read_text(encoding="utf-8"))
+    return make_code(json.loads((ROOT / "legacy" / sample).read_text(encoding="utf-8")))
+
+
+def make_code(exp):
+    """(code, number of models) for an export."""
     strings, index = [], {}
 
     def s(x):
@@ -97,7 +102,7 @@ def main():
     args = parser.parse_args()
     server = serve()
     script = (ROOT / "tts" / "spawner.lua").read_text(encoding="utf-8").replace(
-        "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/", f"http://127.0.0.1:{PORT}/")
+        "https://raw.githubusercontent.com/Froopity/TTS-TC-Model-Collection/main/", f"http://127.0.0.1:{PORT}/")
     # In a game infected with the self-spreading "Spawning object" script everything spawned
     # catches it (and its hooks slow every spawn down), so the Extend checks can't pass there.
     infected = t.lua("""local n = 0 for _, o in ipairs(getObjects()) do
@@ -287,6 +292,8 @@ end return {}""") or {}
     t.lua("ui_click(nil, nil, 'extendapply') return 0", guid=hub)   # Clear all below checks it stays
     time.sleep(3)
 
+    update_checks(hub, status)
+
     # --- Clear all ----------------------------------------------------------------------------
     if may_clear:
         t.lua("ui_click(nil, nil, 'clear') return 0", guid=hub)
@@ -314,6 +321,118 @@ if n ~= 1 or not string.find(r.getLuaScript(), '{current}', 1, true) then return
 return JSON.decode(r.script_state).token"""), timeout=20)
     t.check("update: replaces itself on load, same token", new == "tcmupdatetest", new)
     return hub
+
+
+def update_checks(hub, status):
+    """Update warband: imports a small warband of its own, puts its models into the Update area
+    (locked: the test table may be too small to stand on there) and updates them."""
+    sample = json.loads((ROOT / "legacy" / "example-export-new-antioch.json").read_text(encoding="utf-8"))
+    yeoman = next(m for m in sample["models"] if m["model-name"] == "Yeoman")
+
+    def member(name, gear):
+        m = copy.deepcopy(yeoman)
+        m["name"] = "TCMU " + name
+        m["equipment"] = [{"equipment-name": gear, "equipment-type": "melee weapon", "equipment-abilities": []}]
+        return m
+
+    def code(*members):
+        return make_code({"warband-name": "TC update test", "warband-id": "tcmupdate", "models": list(members)})[0]
+
+    def models():
+        """Every test member on the table: name -> list of what an update could change."""
+        found = t.lua("""local r = {}
+for _, o in ipairs(getAllObjects()) do
+    local n = o.getName()
+    local a = string.find(n, 'TCMU ', 1, true)
+    if a and o.hasTag('TCM_Model') then
+        local st, d, p = o.getTable('state') or {}, o.getDescription(), o.getPosition()
+        local gear = {}
+        for _, g in ipairs({'GearOld', 'GearNew', 'GearTwinA', 'GearTwinB'}) do
+            if string.find(d, g, 1, true) then gear[#gear + 1] = g end
+        end
+        r[#r + 1] = {name = string.sub(n, a + 5, string.find(n, ' ', a + 5, true) - 1), guid = o.getGUID(), memo = o.memo or '',
+                     gear = table.concat(gear, ','), id = st.id, f = st.f, activated = st.activated == true,
+                     x = math.floor(p.x * 10 + 0.5), z = math.floor(p.z * 10 + 0.5)}
+    end
+end return r""") or []
+        out = {}
+        for m in sorted(found, key=lambda m: m["guid"]):
+            out.setdefault(m["name"], []).append(m)
+        return out
+
+    def total():
+        return sum(len(v) for v in models().values())
+
+    def press(text):
+        t.lua(f"ui_updateText(nil, {t.long_string(text)}) ui_click(nil, nil, 'updatego') return 0", guid=hub)
+
+    t.lua("ui_click(nil, nil, 'update') return 0", guid=hub)
+    first = code(member("Changed", "GearOld"), member("Blank", "GearOld"), member("Foreign", "GearOld"),
+                 member("Other", "GearOld"), member("Gone", "GearOld"), member("Twin", "GearTwinA"), member("Twin", "GearTwinB"))
+    second = code(member("Changed", "GearNew"), member("Blank", "GearNew"), member("Foreign", "GearNew"),
+                  member("Other", "GearNew"), member("Fresh", "GearNew"), member("Twin", "GearOld"), member("Twin", "GearNew"))
+    t.lua(f"ui_importText(nil, {t.long_string(first)}) ui_importGo() return 0", guid=hub)
+    n = wait_for(lambda: total() == 7, timeout=60)
+    t.check("update: test warband imported", bool(n), status())
+    if not n:
+        return
+    wait_for(lambda: "Imported" in status(), timeout=20)
+    time.sleep(3)   # the models settle and measure themselves
+
+    before = models()
+    press(second)
+    time.sleep(2)
+    t.check("update: an empty area changes nothing", models() == before and "No models in" in status(), status())
+
+    t.lua(f"""local hub, i = getObjectFromGUID('{hub}'), 0
+local s = hub.getScale()
+for _, o in ipairs(getAllObjects()) do
+    local n = o.getName()
+    if string.find(n, 'TCMU ', 1, true) and o.hasTag('TCM_Model') then
+        -- The Update area in the console's coordinates: x 22.2 to 34.2, y 3.5 to 11.5.
+        local w = hub.positionToWorld(Vector(-(23.2 + i * 1.5) / s.x, 0, -6 / s.z))
+        i = i + 1
+        o.setLock(true)
+        o.setPosition({{w.x, w.y + 0.5, w.z}})
+        o.addTag('TCM_Test')
+        if string.find(n, 'TCMU Changed', 1, true) then o.call('toggleState') end
+        if string.find(n, 'TCMU Blank', 1, true) then o.memo = '' end
+        if string.find(n, 'TCMU Foreign', 1, true) then o.memo = 'othertoken|warband/tcmupdate' end
+        if string.find(n, 'TCMU Other', 1, true) then o.memo = 'othertoken|warband/another' end
+    end
+end return i""")
+    time.sleep(2)
+    before = models()
+    t.check("update: the test model is activated beforehand", before["Changed"][0]["activated"], before["Changed"])
+    press("not a code")
+    time.sleep(2)
+    t.check("update: a bad code changes nothing", models() == before and "a warband code" in status(), status())
+
+    press(second)
+    wait_for(lambda: "Updated" in status(), timeout=60)
+    wait_for(lambda: total() == 9, timeout=20)
+    time.sleep(1)
+    after = models()
+
+    def updated(name):
+        """Same object, place, memo and script state; only the equipment changed."""
+        return after.get(name) == [dict(before[name][0], gear="GearNew")]
+
+    t.check("update: changed equipment, same GUID, place and script state", updated("Changed"), after.get("Changed"))
+    t.check("update: blank memo is matched", updated("Blank"), after.get("Blank"))
+    t.check("update: another spawner's token is matched", updated("Foreign"), after.get("Foreign"))
+    other = after.get("Other", [])
+    t.check("update: another warband's model is left alone, the member spawned",
+            len(other) == 2 and before["Other"][0] in other, other)
+    t.check("update: a member missing from the code stays as it is", after.get("Gone") == before["Gone"], after.get("Gone"))
+    t.check("update: ambiguous duplicates are left alone, none spawned", after.get("Twin") == before["Twin"], after.get("Twin"))
+    fresh = after.get("Fresh", [])
+    t.check("update: the new member is spawned with the warband memo",
+            len(fresh) == 1 and fresh[0]["memo"].endswith("|warband/tcmupdate") and fresh[0]["gear"] == "GearNew", fresh)
+    t.check("update: nothing else spawned", sum(len(v) for v in after.values()) == 9, {k: len(v) for k, v in after.items()})
+    blocks = t.lua("return JSON.decode(self.script_state).blocks", guid=hub) or {}
+    t.check("update: the first platform's place is kept", "warband/tcmupdate" in blocks and "warband/tcmupdate#2" in blocks,
+            sorted(blocks))
 
 
 if __name__ == "__main__":
