@@ -61,17 +61,19 @@ local BATCH_SIZE = 8         -- objects spawned or destroyed per frame (heavy mo
 
 local UI_MARGIN = 5          -- console: extra lift above the hub's top face, in UI units
 
--- Extend UI area: above the spawn area (away from the player), as wide as two units. Any model
+-- Extend UI area: above the spawn area (away from the player), sized to stay on the published
+-- table: that ends about 16" right of the hub and 11" behind it (measured Dec 2026). Any model
 -- dropped into it gets the model script (tts/model.lua) with the faction picked in it.
 local EXT_GAP    = 2.0       -- between the spawn area's top edge and the Extend area (platforms are 2" high and hide what's just behind them)
-local EXT_W      = 14
+local EXT_LEFT   = 3.5       -- its left edge, from the hub's centre
+local EXT_W      = 12
 local EXT_D      = 6
 local COL_EXT    = "#E0B050"
--- Update area: right of the Extend UI area, so the two together are as wide as the spawn area.
--- Warband members put into it are updated in place from a new import code.
-local UPD_GAP    = 1.0
-local UPD_W      = 12
-local UPD_D      = 8
+-- Update area: a tall, narrow area at the left of the spawn area, below the Extend UI area.
+-- Warband members put into it are updated in place from a new import code. While shown it is a
+-- block like the platforms (blocks.update), so neither ever covers the other.
+local UPD_W      = 8
+local UPD_D      = 15
 local STATUS_FIT = 220       -- characters that fit the status box; longer reports go to the chat
 local FIGURES    = {Custom_Model = true, Custom_Assetbundle = true, Figurine_Custom = true}
 
@@ -96,7 +98,6 @@ local COL_DIM    = "#707070|#B0B0B0|#909090|#707070"    -- faction icons that ar
 local ART = {
     import   = "https://cdnb.artstation.com/p/assets/images/images/031/677/223/large/mike-franchina-procession-pilgrimage-web.jpg?1604303199",
     settings = "https://cdnb.artstation.com/p/assets/images/images/031/363/803/large/mike-franchina-flak-battery2.jpg?1603392122",
-    update   = "https://cdnb.artstation.com/p/assets/images/images/031/677/223/large/mike-franchina-procession-pilgrimage-web.jpg?1604303199",
     clear    = "https://cdnb.artstation.com/p/assets/images/images/024/247/491/large/mike-franchina-cardinal-of-malady.jpg?1581794458",
     extend   = "https://cdna.artstation.com/p/assets/images/images/021/700/638/large/mike-franchina-aspect-of-the-wolf-small.jpg?1572626489",
 }
@@ -119,7 +120,7 @@ local homebrewOn   = {}      -- importOnly (homebrew) faction id -> true: shown 
 local token        = nil
 local sel          = {f = nil, sub = nil}
 -- "faction/unit" (or "warband/<id>", "warband/<id>#2"...) -> {x, z, w, d}: the platform of a
--- unit on the table, in layout units. A unit is on the table exactly when it has a block; saved with the state.
+-- unit on the table, in layout units. blocks.update is the Update area while it's shown. A unit is on the table exactly when it has a block; saved with the state.
 local blocks       = {}
 local busy         = false
 local status       = "Loading catalog..."
@@ -133,7 +134,6 @@ local listMode     = "units" -- what the console's list column shows: "units", "
 local importText   = ""      -- what was pasted; kept here, the box itself isn't re-rendered
 local extendOn     = false   -- the Extend UI area is shown (and active)
 local extendF      = nil     -- faction id picked in the Extend UI area
-local updateOn     = false   -- the Update area is shown
 local updateText   = ""      -- the code pasted there (like importText)
 
 -- ============ UTIL ============
@@ -181,10 +181,17 @@ local function areaOrigin()
     return right + AREA_GAP, hb.z / 2
 end
 
--- The Update area's left edge (x) and its edge toward the player, spawner-relative.
+-- The Extend UI area's left edge (x) and its edge toward the player, spawner-relative.
+local function extendArea()
+    return EXT_LEFT, hubBounds().z / 2 + EXT_GAP
+end
+
+-- The same for the Update area, or nil while it's hidden.
 local function updateArea()
+    local b = blocks.update
+    if not b then return nil end
     local ax, top = areaOrigin()
-    return ax + EXT_W + UPD_GAP, top + EXT_GAP
+    return ax + b.x, top - b.z - UPD_D
 end
 
 -- Layout (x, z) -> world: x from the area's left edge to the right, z from its top edge toward
@@ -375,13 +382,14 @@ local function buildXml()
     else
         -- Action icons below the hub, with their names under them.
         local ay = -hd - CON_GAP - ACTION / 2
-        local actions = {{"import", "Import"}, {"update", "Update"}, {"extend", "Extend UI"}, {"settings", "Settings"}, {"clear", "Clear all"}}
+        -- {action, name, art if not its own}: two art names with one URL left the second one blank.
+        local actions = {{"import", "Import"}, {"update", "Update", "import"}, {"extend", "Extend UI"}, {"settings", "Settings"}, {"clear", "Clear all"}}
         for i, a in ipairs(actions) do
             local x = -hw + ACTION / 2 + (i - 1) * (ACTION + 0.25)
-            put("Button", x, ay, ACTION, ACTION, 'id="' .. a[1] .. '" onClick="ui_click" image="a_' .. a[1] .. '" colors="' .. COL_ICON .. '"')
+            put("Button", x, ay, ACTION, ACTION, 'id="' .. a[1] .. '" onClick="ui_click" image="a_' .. (a[3] or a[1]) .. '" colors="' .. COL_ICON .. '"')
             text(x, ay - ACTION / 2 - 0.15, ACTION + 0.25, 0.28, a[2], 'fontSize="20" alignment="MiddleCenter"'
                 .. ((listMode == a[1] or (a[1] == "extend" and extendOn)
-                    or (a[1] == "update" and updateOn)) and ' color="#E0B050"' or ''))
+                    or (a[1] == "update" and blocks.update)) and ' color="#E0B050"' or ''))
         end
 
         -- Faction icons in a column.
@@ -467,13 +475,12 @@ local function buildXml()
 
     -- Extend UI area above the spawn area.
     if index and extendOn then
-        local ax, top = areaOrigin()
-        local y0 = top + EXT_GAP                -- edge toward the player
+        local ax, y0 = extendArea()
         local cx = ax + EXT_W / 2
         area(ax, y0, EXT_W, EXT_D)
         text(cx, y0 + EXT_D - 0.4, EXT_W - 0.5, 0.5, "Extend UI: put your models in here",
             'raycastTarget="false" fontSize="34" fontStyle="Bold" alignment="MiddleLeft"')
-        text(cx, y0 + EXT_D - 0.9, EXT_W - 0.5, 0.4, "Apply script removes all their scripts and gives them the TC "
+        text(cx, y0 + EXT_D - 0.92, EXT_W - 0.5, 0.56, "Apply script removes all their scripts and gives them the TC "
             .. "model script (activation, dice, tokens, range rings) with this faction's icon:",
             'raycastTarget="false" fontSize="22" alignment="MiddleLeft"')
         for i, f in ipairs(menuFactions) do
@@ -486,25 +493,25 @@ local function buildXml()
         row(ax + 0.25 + 3.4 + 0.2 + 1.7, by, 3.4, ROW_H, "extendremove", COL_ROW, "Remove all scripts")
     end
 
-    -- Update area right of it (it keeps its place while the Extend UI area is hidden).
-    if index and updateOn then
+    -- Update area: the controls at its far end, the rest free for models.
+    if index and blocks.update then
         local ax, y0 = updateArea()
         local cx, far = ax + UPD_W / 2, y0 + UPD_D
         area(ax, y0, UPD_W, UPD_D)
-        text(cx, far - 0.4, UPD_W - 0.5, 0.5, "Update warband: put all its models in here",
+        text(cx, far - 0.4, UPD_W - 0.5, 0.5, "Update warband",
             'raycastTarget="false" fontSize="34" fontStyle="Bold" alignment="MiddleLeft"')
-        text(cx, far - 0.95, UPD_W - 0.5, 0.6, "Then paste the new code (made like an import code). Models here get their new "
-            .. "name and rules and stay as they are. Members without a model here are spawned as new.",
-            'raycastTarget="false" fontSize="22" alignment="MiddleLeft"')
-        -- Read once in onEndEdit, like the import box. Re-rendering empties the box, so a code
-        -- that is still remembered is mentioned above it.
-        if updateText ~= "" then
-            text(cx, far - 1.4, UPD_W - 0.5, 0.3, "Your last code is kept: press Update warband, or paste another one.",
-                'raycastTarget="false" fontSize="20" color="' .. COL_EXT .. '" alignment="MiddleLeft"')
-        end
-        put("InputField", ax + 0.25 + 3.9, far - 1.85, 7.8, ROW_H, 'id="updateBox" fontSize="20" lineType="SingleLine" '
+        text(cx, far - 1.25, UPD_W - 0.5, 1.2, "Put all its models in here and paste the new code (made like an import code). They get "
+            .. "their new name and rules and stay as they are. Members without a model here are spawned as new.",
+            'raycastTarget="false" fontSize="22" alignment="UpperLeft"')
+        put("InputField", cx, far - 2.2, UPD_W - 0.5, ROW_H, 'id="updateBox" fontSize="20" lineType="SingleLine" '
             .. 'characterLimit="0" onEndEdit="ui_updateText"')
-        row(ax + UPD_W - 0.25 - 1.7, far - 1.85, 3.4, ROW_H, "updatego", COL_ALL, "Update warband")
+        row(ax + 0.25 + 1.3, far - 2.75, 2.6, ROW_H, "updatego", COL_ALL, "Update warband")
+        -- The box is read once in onEndEdit, like the import box. Re-rendering empties it, so a
+        -- code that is still remembered is mentioned beside the button.
+        if updateText ~= "" then
+            text(ax + 3 + 1.4, far - 2.75, 2.8, 0.5, "Your last code is kept: press the button, or paste another.",
+                'raycastTarget="false" fontSize="18" color="' .. COL_EXT .. '" alignment="MiddleLeft"')
+        end
     end
 
     return '<Defaults><Text color="' .. COL_TEXT .. '" fontSize="24"/><Button textColor="' .. COL_TEXT .. '" fontSize="24"/></Defaults>'
@@ -627,14 +634,16 @@ end
 -- Nearest free spot for a w x d block: the smallest z, then the leftmost x, at which it overlaps
 -- no other block (bottom-left packing). Candidates are the area's edge and the edges of the
 -- blocks already there. x is the block's left edge, from 0 (the area's left edge); z its top
--- edge. A block wider than the area gets a row of its own.
-local function findSpot(w, d)
+-- edge. A block wider than the area gets a row of its own. leftOnly: only spots at the area's
+-- left edge (the Update area and warbands spawned while it's shown: further right is off the table).
+local function findSpot(w, d, leftOnly)
     local left = 0
     local xs, zs = {left}, {0}
     for _, b in pairs(blocks) do
         xs[#xs + 1] = b.x + b.w + BLOCK_GAP
         zs[#zs + 1] = b.z + b.d + BLOCK_GAP
     end
+    if leftOnly then xs = {left} end
     table.sort(xs)
     table.sort(zs)
     local function free(x, z)
@@ -702,7 +711,8 @@ local function queueBlock(key, label, items, note, memoKey)
     -- The platform covers the label and the widest row. Then the block gets its place.
     local depth = z - ROW_GAP + PLATFORM_MARGIN
     local width = math.max(widest, #label * LABEL_CHAR, note and #note * NOTE_CHAR or 0, headingWidth) + 2 * PLATFORM_MARGIN
-    local bx, bz = findSpot(width, depth)
+    -- Beside the Update area a warband's platform would be off the table: it goes below instead.
+    local bx, bz = findSpot(width, depth, memoKey ~= nil and blocks.update ~= nil)
     blocks[key] = {x = bx, z = bz, w = width, d = depth}
     local cx, top = bx + width / 2, platformTop()
 
@@ -1171,7 +1181,7 @@ local function clearSpawned(key, done)
             end
         end
     end
-    if key then blocks[key] = nil else blocks = {} end
+    if key then blocks[key] = nil else blocks = {update = blocks.update} end
     saveState()
     flushQueue(function() done(count) end)
 end
@@ -1385,9 +1395,14 @@ end
 
 -- Update shows / hides the area for updating a warband already on the table.
 function ACTIONS.update()
-    updateOn = not updateOn
+    if blocks.update then
+        blocks.update = nil
+    else
+        local x, z = findSpot(UPD_W, UPD_D, true)
+        blocks.update = {x = x, z = z, w = UPD_W, d = UPD_D}
+    end
     saveState()
-    setStatus(updateOn and "Put all models of the warband into the Update area, paste its new code there, then press "
+    setStatus(blocks.update and "Put all models of the warband into the Update area, paste its new code there, then press "
         .. "Update warband." or "Update area hidden.")
 end
 
@@ -1482,8 +1497,8 @@ local function rescript(withScript)
         setStatus("The model script isn't loaded (no connection?). Try Settings > Reload catalog.")
         return
     end
-    local ax, top = areaOrigin()
-    local figures = figuresIn(ax, top + EXT_GAP, EXT_W, EXT_D)
+    local ax, y0 = extendArea()
+    local figures = figuresIn(ax, y0, EXT_W, EXT_D)
     if #figures == 0 then
         setStatus("No models in the Extend UI area. Put them in, then press the button again.")
         return
@@ -1720,7 +1735,7 @@ end
 function ui_updateText(player, value) updateText = value or "" end
 
 function ACTIONS.updatego(_, player)
-    if not notBusy() or not index then return end
+    if not notBusy() or not index or not blocks.update then return end
     local warband = decodeWarband(updateText)
     if not warband or #warband.models == 0 then
         updateText = ""
@@ -1800,7 +1815,7 @@ end
 -- ============ SAVE / LOAD ============
 function onSave()
     return JSON.encode({token = token, blocks = blocks, f = sel.f, sub = sel.sub, extendOn = extendOn, extendF = extendF,
-                        updateOn = updateOn, scriptsOn = scriptsOn, homebrewOn = homebrewOn})
+                        scriptsOn = scriptsOn, homebrewOn = homebrewOn})
 end
 
 -- Each step runs protected and reports its name, so a failure in TTS says where it happened
@@ -1824,7 +1839,6 @@ function onLoad(saved_data)
                 if type(data.blocks) == "table" then blocks = data.blocks end
                 sel.f, sel.sub = data.f, data.sub
                 extendOn, extendF = data.extendOn == true, data.extendF
-                updateOn = data.updateOn == true
                 if data.scriptsOn == false then scriptsOn = false end
                 if type(data.homebrewOn) == "table" then homebrewOn = data.homebrewOn end
             end

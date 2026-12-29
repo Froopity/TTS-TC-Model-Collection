@@ -262,7 +262,7 @@ d.LuaScript, d.LuaScriptState, d.XmlUI, d.Memo, d.Tags, d.Nickname = 'SOURCE_MAR
 if d.ChildObjects and d.ChildObjects[1] then d.ChildObjects[1].LuaScript = 'SOURCE_MARKER = 2' end
 local hub = getObjectFromGUID('{hub}')
 local s = hub.getScale()
-local w = hub.positionToWorld(Vector(-12 / s.x, 0, -6 / s.z))
+local w = hub.positionToWorld(Vector(-9 / s.x, 0, -6 / s.z))
 return spawnObjectData({{data = d, position = {{w.x, w.y + 1, w.z}}}}).getGUID()""")
     t.lua("ui_click(nil, nil, 'extend') ui_click(nil, nil, 'extendf:trench-pilgrims') return 0", guid=hub)
     time.sleep(2)
@@ -325,7 +325,7 @@ return JSON.decode(r.script_state).token"""), timeout=20)
 
 def update_checks(hub, status):
     """Update warband: imports a small warband of its own, puts its models into the Update area
-    (locked: the test table may be too small to stand on there) and updates them."""
+    (locked, so nothing moves them) and updates them."""
     sample = json.loads((ROOT / "legacy" / "example-export-new-antioch.json").read_text(encoding="utf-8"))
     yeoman = next(m for m in sample["models"] if m["model-name"] == "Yeoman")
 
@@ -385,12 +385,14 @@ end return r""") or []
     t.check("update: an empty area changes nothing", models() == before and "No models in" in status(), status())
 
     t.lua(f"""local hub, i = getObjectFromGUID('{hub}'), 0
-local s = hub.getScale()
+local s, b = hub.getScale(), JSON.decode(hub.script_state).blocks.update
 for _, o in ipairs(getAllObjects()) do
     local n = o.getName()
     if string.find(n, 'TCMU ', 1, true) and o.hasTag('TCM_Model') then
-        -- The Update area in the console's coordinates: x 22.2 to 34.2, y 3.5 to 11.5.
-        local w = hub.positionToWorld(Vector(-(23.2 + i * 1.5) / s.x, 0, -6 / s.z))
+        -- The Update area's place in the spawn area, which starts at x 7.2, y 1.5 (console
+        -- coordinates). Three models a row, below the controls.
+        local x, y = 7.2 + b.x + 1.3 + (i % 3) * 1.6, 1.5 - b.z - 4.2 - math.floor(i / 3) * 1.8
+        local w = hub.positionToWorld(Vector(-x / s.x, 0, -y / s.z))
         i = i + 1
         o.setLock(true)
         o.setPosition({{w.x, w.y + 0.5, w.z}})

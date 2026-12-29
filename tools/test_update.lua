@@ -175,8 +175,9 @@ local function named(name)
     return out
 end
 local function has(o, text) return o.desc:find(text, 1, true) ~= nil end
-local function toArea(list)   -- the Update area's middle: x 28, y (away) 7
-    for _, o in ipairs(list) do o.pos = Vector(-28, 1, -7) end
+local function toArea(list)   -- the Update area's middle (the spawn area starts at x 7.23, y 1.5)
+    local a = JSON.decode(onSave()).blocks.update
+    for _, o in ipairs(list) do o.pos = Vector(-(7.23 + a.x + a.w / 2), 1, -(1.5 - a.z - a.d / 2)) end
 end
 local function snapshot()
     local out = {}
@@ -192,7 +193,7 @@ local function update(c)
 end
 local function blocks()
     local n, b = 0, JSON.decode(onSave()).blocks
-    for _ in pairs(b) do n = n + 1 end
+    for k in pairs(b) do if k ~= "update" then n = n + 1 end end
     return b, n
 end
 local function fresh()
@@ -209,7 +210,20 @@ check("load: catalog loaded", status():find("loaded", 1, true), status())
 ui_click(nil, nil, "update") ui_click(nil, nil, "extend")
 settle()
 check("area: shown, with box and button", xml:find('id="updateBox"', 1, true) and xml:find('id="updatego"', 1, true))
-check("area: state is saved", JSON.decode(onSave()).updateOn == true)
+check("area: state is saved", JSON.decode(onSave()).blocks.update ~= nil)
+
+-- The published table ends about 16" right of the hub's centre and 11" behind it.
+local function frames()
+    local out = {}
+    for x, y, w, h in xml:gmatch('<Panel position="(%S+) (%S+) 0" width="(%S+)" height="(%S+)" raycastTarget="false" color="#E0B05018"') do
+        out[#out + 1] = {l = (x - w / 2) / 100, r = (x + w / 2) / 100, near = (y - h / 2) / 100, far = (y + h / 2) / 100}
+    end
+    return out[1], out[2]
+end
+local ext, upd = frames()
+check("area: Extend UI is on the table", ext.r < 16 and ext.far < 11, ext.r .. " / " .. ext.far)
+check("area: Update is tall, below Extend UI and on the table", upd.far < ext.near and upd.l >= ext.l and upd.r <= ext.r
+    and upd.far - upd.near > upd.r - upd.l, upd.l .. " / " .. upd.r)
 
 -- Changed, new and removed members; other spawner, blank memo, other warband.
 import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club"), yeoman("Cid", "Club"), yeoman("Dan", "Club"), yeoman("Eve", "Club")}))
@@ -250,7 +264,37 @@ import(new)
 _, n = blocks()
 check("block key: importing the warband again adds a third", n == 3, n)
 
+local function overlap(p, q)
+    return p.x < q.x + q.w and q.x < p.x + p.w and p.z < q.z + q.d and q.z < p.z + p.d
+end
+local hits = 0
+for k, p in pairs(blocks()) do if k ~= "update" and overlap(p, blocks().update) then hits = hits + 1 end end
+check("area: platforms spawned while it's shown keep clear of it", hits == 0, hits)
+
+-- A whole warband's platform, the area below it, then the platform for one new member.
+fresh()
+ui_click(nil, nil, "update")
+local big = {}
+for i = 1, 14 do big[i] = yeoman("Big" .. i, "Club") end
+import(code(1, big))
+ui_click(nil, nil, "update")
+settle()
+toArea(figures())
+big[15] = yeoman("Big15", "Club")
+update(code(1, big))
+local extra = blocks()["warband/1#2"]
+check("area: a new member's platform is below it, not beside it", extra.x == 0
+    and extra.z > blocks().update.z and not overlap(extra, blocks().update), 1.5 - extra.z - extra.d)
+
 -- Several with the same name and type.
+fresh()
+check("area: Clear all keeps it", blocks().update ~= nil)
+ui_click(nil, nil, "update")
+import(code(1, {yeoman("Ann", "Club")}))
+ui_click(nil, nil, "update")
+settle()
+local a = blocks().update
+check("area: opened with a platform on the table it goes below that", a.x == 0 and not overlap(a, blocks()["warband/1"]))
 fresh()
 local same = {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Axe"), yeoman("Yeoman", "Sword")}
 import(code(1, same))
