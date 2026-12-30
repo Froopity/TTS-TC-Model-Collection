@@ -48,30 +48,10 @@ def serve():
     return server
 
 
-def warband_code(sample="example-export-new-antioch.json"):
-    """The converter page's code (docs/index.html makeCode) for a sample export in legacy/."""
-    exp = json.loads((ROOT / "legacy" / sample).read_text(encoding="utf-8"))
-    strings, index = [], {}
-
-    def s(x):
-        x = "" if x is None else str(x)
-        if x not in index:
-            index[x] = len(strings)
-            strings.append(x)
-        return index[x]
-
-    def names(lst, field):
-        return [s(e.get(field)) for e in (lst or [])]
-
-    models = [[s(m.get("model-id")), s(m.get("model-name")), s(m.get("name")), s(m.get("stat-move")),
-               s(m.get("stat-melee")), s(m.get("stat-ranged")), s(m.get("stat-armour")),
-               [[s(e.get("equipment-name")), s(e.get("equipment-type"))] + names(e.get("equipment-abilities"), "ability-name")
-                for e in (m.get("equipment") or [])],
-               names(m.get("abilities"), "ability-name"), names(m.get("upgrades"), "upgrade-name"),
-               names(m.get("advancements"), "advancement-name"), names(m.get("injuries"), "injury-name"),
-               names(m.get("keywords"), "keyword-name")] for m in exp["models"]]
-    return "TCM1" + json.dumps({"n": exp.get("warband-name") or "Warband", "i": exp.get("warband-id"),
-                                "s": strings, "m": models}, separators=(",", ":"), ensure_ascii=False), len(models)
+def warband_export(sample="example-export-new-antioch.json"):
+    """A sample Trench Companion export from legacy/ as players paste it, and its number of models."""
+    text = (ROOT / "legacy" / sample).read_text(encoding="utf-8")
+    return text, len(json.loads(text)["models"])
 
 
 def wait_for(fn, timeout=60, step=0.5):
@@ -204,9 +184,9 @@ end return r""")
     wait_for(lambda: count("|" + gkey, model_only=False) == 0, timeout=20)
 
     # --- warband import --------------------------------------------------------------------
-    code, members = warband_code()
+    export, members = warband_export()
     t0 = time.time()
-    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
+    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(export)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: count("|warband/") >= members and count("|warband/"), timeout=90)
     t.check(f"import: {members} warband members", n == members, n)
     print(f"     (import took {time.time() - t0:.1f} s)")
@@ -221,8 +201,8 @@ end""")
 
     # Homebrew (Synod of Strategic Prophecy): every model id of it finds a model of its own
     # units; the faction is in the console's menu only when turned on in Settings.
-    code, members = warband_code("example-export-synod.json")
-    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
+    export, members = warband_export("example-export-synod.json")
+    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(export)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: count("|warband/synod-sample") >= members and count("|warband/synod-sample"), timeout=90)
     t.check(f"import: {members} Synod members", n == members, n)
     units = t.lua("""local out = {}
