@@ -2,6 +2,21 @@
 
 Project handoff for Claude Code. Maintainer: Niklas. Programming is AI-assisted; keep code readable and comment non-obvious TTS quirks.
 
+## Working with Niklas
+
+- Not a programmer: explain in plain words. Push back on weak ideas (also ones in this file) and recommend the better option briefly, before or while building.
+- Simplest version first, no nice-to-have extras; every test in TTS is manual. Mention optional ideas in one sentence instead of building them.
+- **The repo is public.** Stage explicit paths only, never `git add -A` / `git add .`: personal files lie in the project folder, and one was pushed by accident once. Ask about files you didn't create. Never commit purchased kits, STL or Blender files.
+- A push to `main` is a release: players' spawners fetch it within minutes. Run the matching tests first.
+
+## On another device
+
+Everything needed is in this repo: `git pull` before starting, commit and push when done. All tools run on plain Python 3 (no packages to install).
+
+- **Without TTS** (or in a cloud session): edit scripts, config and docs; `python tools/test_publish.py`, `python tools/check_assets.py`, `python tools/export.py --gaps`.
+- **Only on a PC with TTS running:** the intake board, `tts_bridge.py` and the three in-game tests. TTS and the listener must be on the same PC. The intake station is an object in the maintainer's dev save, which isn't in git: copy the save, or put `tts/intake.lua` on any object.
+- **Not in git:** TTS saves, `tts.log`, `upload/` (temporary model files), `Synod_V47_Homebrew.json` (Compendium project), kit and Blender files, earlier Claude conversations.
+
 ## What this is
 
 A Tabletop Simulator (TTS) mod for **Trench Crusade** that aggregates miniatures from many other workshop mods so players can find models for their TC warbands.
@@ -252,7 +267,12 @@ This is the published object. It must work when spawned anywhere and at any rota
 
 ## Open decisions
 
-(none)
+- **Pack the catalog into the spawner object? (idea from Niklas, 26 Dec 2026, not decided or started.)** Goal: no internet permission prompt on load. A build tool would pack all unit files (~1.75 MB of text) plus index, equipment and model script (~80 KB) into the object before the Workshop upload; only a "Check for updates" button would download. Cost: new models and fixes reach players only through a Workshop upload or that button, publishing gets a step longer, each save grows by up to ~1.8 MB. The packed data must stay out of `script_state`, which is rewritten on every change. First step if wanted: pack the current catalog into a test spawner and measure loading, autosave and joining players in TTS.
+
+## In progress (30 Dec 2026)
+
+- Spawner v24 and catalog 18 are pushed; no unfinished code. v24's Settings row "Synod of Strategic Prophecy: on/off" and its faction icon were only tested with simulated game functions: look at them once in TTS.
+- **Hand-painted Trench Pilgrims:** five assembled pilgrims with two arm sets each are being vertex-painted by a collaborator in Blender (files outside the repo). Order: assemble the original STLs, dense even remesh (0.07 mm, so the paint is sharp), paint, and only **then** reduce polys and make one TTS version per loadout (5 x 2 = 10). No early decimation, UVs or duplicates. A file with the original STLs without remesh exists too; paint on it can be blurrier on flat areas.
 
 ## Decided
 
