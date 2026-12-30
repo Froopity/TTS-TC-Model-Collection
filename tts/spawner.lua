@@ -11,7 +11,7 @@
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 24
+local SPAWNER_VERSION = 25
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/PriestofMork/TTS-TC-Model-Collection/main/"
@@ -304,6 +304,7 @@ end
 -- code on the converter page first. TTS can't open a browser from a script, so the address is
 -- shown in a read-only box to copy. The code box is single-line (only draws the visible part)
 -- and read once in onEndEdit; the text lives in importText because re-rendering empties the box.
+-- No characterLimit="0" on it: the docs say 0 = no limit, but TTS 2.0 then accepts no text at all.
 -- Returns the panel's content and its height in UI units.
 local function importBox()
     local x, height = {}, 24   -- 24 = top + bottom padding
@@ -317,7 +318,7 @@ local function importBox()
     row(66, '<Text preferredHeight="66" fontSize="17" alignment="MiddleLeft">2. In Trench Companion: Export Warband, '
         .. 'style "TTS JSON", Copy to Clipboard. Paste it on that page and copy the code. 3. Paste the code here:</Text>')
     row(40, '<InputField id="importBox" preferredHeight="40" fontSize="17" lineType="SingleLine" '
-        .. 'characterLimit="0" onEndEdit="ui_importText"></InputField>')
+        .. 'onEndEdit="ui_importText"></InputField>')
     row(44, '<HorizontalLayout preferredHeight="44" spacing="6">'
         .. '<Button onClick="ui_importGo" colors="' .. COL_ON .. '" fontSize="19">Spawn warband</Button>'
         .. '<Button onClick="ui_importCancel" colors="' .. COL_ROW .. '" fontSize="19">Cancel</Button></HorizontalLayout>')
