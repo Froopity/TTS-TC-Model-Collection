@@ -3,20 +3,19 @@
 -- =============================================
 -- Contains no models. On load it fetches catalog/version.json and catalog/index.json from
 -- GitHub. The spawner (the hub, a tile with art) draws a side console as object XML UI: status
--- beside it, action icons below it, then faction icons with the open faction's unit list next
--- to them. Clicking a unit fetches that unit's file and spawns its models on a labelled
+-- beside it, action icons below it, then faction icons with the open faction's variants and
+-- units next to them. Clicking a unit fetches that unit's file and spawns its models on a labelled
 -- platform to the right of the console (clicking it again removes them).
 --
 -- Spawned objects carry the tag TCM_Spawned and a memo "<token>|<faction>/<unit>". The token
 -- is a random id saved in this object's state, so it survives GUID changes (TTS reassigns
 -- GUIDs on collision, e.g. when a save with another spawner is loaded).
 
-local SPAWNER_VERSION = 25
+local SPAWNER_VERSION = 27
 
 -- ===================== CONFIG =====================
 local RAW_BASE  = "https://raw.githubusercontent.com/Froopity/TTS-TC-Model-Collection/main/"
--- Converter page (docs/index.html on GitHub Pages): Trench Companion export -> import code.
-local CODE_PAGE = "https://priestofmork.github.io/TTS-TC-Model-Collection/"
+local ART_BASE  = RAW_BASE .. "console/"   -- the console's images, made by tools/make_console_art.py
 local SPAWN_TAG = "TCM_Spawned"
 local MODEL_TAG      = "TCM_Model"        -- models running tts/model.lua
 local PLATFORM_NAME  = "TC spawn platform"
@@ -70,7 +69,7 @@ local EXT_W      = 12
 local EXT_D      = 6
 local COL_EXT    = "#E0B050"
 -- Update area: a tall, narrow area at the left of the spawn area, below the Extend UI area.
--- Warband members put into it are updated in place from a new import code. While shown it is a
+-- Warband members put into it are updated in place from a new export. While shown it is a
 -- block like the platforms (blocks.update), so neither ever covers the other.
 local UPD_W      = 8
 local UPD_D      = 15
@@ -82,15 +81,21 @@ local CON_GAP    = 0.3       -- spacing between console parts
 local STATUS_W   = 4.0       -- status box beside the hub
 local ACTION     = 1.0       -- action icons below the hub
 local ICON       = 1.1       -- faction icons
-local LIST_W     = 4.6       -- unit list column
-local ROW_H      = 0.46      -- unit rows
-local TAB_H      = 0.4       -- subfaction tabs
-local TAB_CHAR   = 0.12      -- estimated tab width per character
+local LIST_W     = 4.6       -- import and settings column
+-- The open faction: plates for its subfactions, next to them plates for its units, cut like the
+-- faction icons (images from tools/make_console_art.py, which has the same sizes). Heights and gaps
+-- fit the icon column: two units or one and a half subfactions per icon. Together no wider than
+-- the status box reaches, so the spawn area starts where it always did.
+local SUB_W, SUB_H, SUB_GAP    = 3.0, 0.77, 0.0633
+local UNIT_W, UNIT_H, UNIT_GAP = 3.55, 0.56, 0.065
+local NUM_W      = 0.55      -- a unit's count, on the right end of its plate
+local PANEL_W    = SUB_W + 0.15 + UNIT_W
+local ROW_H      = 0.46      -- plain rows (settings)
 local COL_TEXT   = "#EEE6D8"
 local COL_BOX    = "#0D0B0BD9"                          -- status / import background
 local COL_ROW    = "#2A2624|#3A3532|#1E1B1A|#2A2624"    -- normal|hover|pressed|disabled
-local COL_ON     = "#7F2119|#9A2A20|#5E1812|#7F2119"    -- unit on the table / chosen tab
-local COL_ALL    = "#6B5420|#80662A|#4E3D17|#6B5420"    -- "Spawn whole faction"
+local COL_ON     = "#7F2119|#9A2A20|#5E1812|#7F2119"    -- main button; plates without an image: chosen
+local COL_ALL    = "#6B5420|#80662A|#4E3D17|#6B5420"    -- "Apply script"
 -- Comparison board (see its sections): sizes in inches.
 local BOARD = {
     TAG    = "TCM_Board_Piece",      -- its platform and the incoming models (never a player's model)
@@ -122,7 +127,22 @@ local ICONS = {
     ["cult-of-the-black-grail"]           = "https://steamusercontent-a.akamaihd.net/ugc/15933842057862161695/5D24970A3042BDF9747BFC7DC74039B64C17BD99/",
     ["court-of-the-seven-headed-serpent"] = "https://steamusercontent-a.akamaihd.net/ugc/12527179569780597784/62EFCEC8605897141AC23B9F8E49A464589B2001/",
 }
+-- The colours of those icons' lines, for the plates: {normal, dimmed}.
+local TINTS = {
+    ["default"]                           = {"#F2DC5A", "#8A7D33"},
+    ["new-antioch"]                       = {"#F1F1F6", "#85858A"},
+    ["trench-pilgrims"]                   = {"#F1F1F6", "#85858A"},
+    ["iron-sultanate"]                    = {"#FFF1D2", "#8C8473"},
+    ["heretic-legion"]                    = {"#F23A33", "#8F2420"},
+    ["cult-of-the-black-grail"]           = {"#86AC50", "#52692F"},
+    ["court-of-the-seven-headed-serpent"] = {"#EE9062", "#8E563A"},
+}
 -- ==================================================
+
+-- The plates' images: "unit:<name>", "sub:<name>" (with "_on": on the table / chosen), "num:<n>",
+-- "all:...", "base:?" -> file name, from console/labels.json. They are images because TTS has only
+-- Arial for its interface. A name without one gets a plain button.
+local labels = {}
 
 local index        = nil     -- decoded catalog/index.json
 local factionById  = {}
@@ -145,7 +165,7 @@ local listMode     = "units" -- what the console's list column shows: "units", "
 local importText   = ""      -- what was pasted; kept here, the box itself isn't re-rendered
 local extendOn     = false   -- the Extend UI area is shown (and active)
 local extendF      = nil     -- faction id picked in the Extend UI area
-local updateText   = ""      -- the code pasted there (like importText)
+local updateText   = ""      -- the export pasted there (like importText)
 local board        = nil     -- the open comparison board (see COMPARISON BOARD)
 
 -- ============ UTIL ============
@@ -189,7 +209,7 @@ end
 local function areaOrigin()
     local hb = hubBounds()
     local hw = hb.x / 2
-    local right = math.max(hw + CON_GAP + STATUS_W, -hw + ICON + CON_GAP + LIST_W)
+    local right = math.max(hw + CON_GAP + STATUS_W, -hw + ICON + CON_GAP + PANEL_W)
     return right + AREA_GAP, hb.z / 2
 end
 
@@ -283,40 +303,6 @@ local function filterEntries(entries)
     return (#themed > 0) and themed or vanilla
 end
 
--- The mercenary units a faction can hire (index.json copies the lists from config/units.json).
--- A subfaction with its own list overrides the faction's (Trench Ghosts hire none). Then the
--- Mercenaries units every warband can get (`everyone`: Golem, an exploration reward), which
--- no subfaction list removes.
-local function hiredUnits(fe)
-    local mercs, out = factionById[MERC], {}
-    if not mercs or fe.id == MERC then return out end
-    local hires = fe.mercenaries
-    for _, sf in ipairs(fe.subfactions or {}) do
-        if sf.id == sel.sub and sf.mercenaries then hires = sf.mercenaries end
-    end
-    local seen = {}
-    for _, uid in ipairs(hires or {}) do
-        for _, u in ipairs(mercs.units) do
-            if u.id == uid then
-                out[#out + 1] = u
-                seen[uid] = true
-            end
-        end
-    end
-    for _, u in ipairs(mercs.units) do
-        if u.everyone and not seen[u.id] then out[#out + 1] = u end
-    end
-    return out
-end
-
-local function subName(fe, id)
-    if id == "_" then return "Vanilla" end
-    for _, sf in ipairs(fe.subfactions or {}) do
-        if sf.id == id then return sf.name end
-    end
-    return tostring(id)
-end
-
 -- ============ STATUS / CONSOLE ============
 local render
 local boardWarning   -- see COMPARISON BOARD
@@ -331,14 +317,15 @@ local function loadAssets()
     local assets = {}
     for name, url in pairs(ART) do assets[#assets + 1] = {name = "a_" .. name, url = url} end
     for id, url in pairs(ICONS) do assets[#assets + 1] = {name = "f_" .. id, url = url} end
+    for _, l in pairs(labels) do assets[#assets + 1] = {name = "p_" .. l, url = ART_BASE .. l .. ".png"} end
     self.UI.setCustomAssets(assets)
 end
 
--- Warband import box (in the list column while importing). Trench Companion's export is too big
--- for a TTS text box (Unity cuts UI text at ~16,000 characters), so players turn it into a short
--- code on the converter page first. TTS can't open a browser from a script, so the address is
--- shown in a read-only box to copy. The code box is single-line (only draws the visible part)
--- and read once in onEndEdit; the text lives in importText because re-rendering empties the box.
+-- Warband import box (in the list column while importing): players paste Trench Companion's
+-- TTS export as it is (about 20,000 characters; TTS 2.0 takes 60,000, TTS 14 cut at ~16,000).
+-- The box is single-line (only draws the visible part) and read once in onEndEdit; the text
+-- lives in importText because re-rendering empties the box.
+-- No characterLimit="0" on it: the docs say 0 = no limit, but TTS 2.0 then accepts no text at all.
 -- Returns the panel's content and its height in UI units.
 local function importBox()
     local x, height = {}, 24   -- 24 = top + bottom padding
@@ -346,13 +333,11 @@ local function importBox()
         height = height + h + 6   -- 6 = layout spacing
         x[#x + 1] = el
     end
-    row(22, '<Text preferredHeight="22" fontSize="17" alignment="MiddleLeft">1. Open this page in your browser:</Text>')
-    row(36, '<InputField preferredHeight="36" fontSize="17" readOnly="true" lineType="SingleLine">'
-        .. CODE_PAGE .. '</InputField>')
-    row(66, '<Text preferredHeight="66" fontSize="17" alignment="MiddleLeft">2. In Trench Companion: Export Warband, '
-        .. 'style "TTS JSON", Copy to Clipboard. Paste it on that page and copy the code. 3. Paste the code here:</Text>')
+    row(44, '<Text preferredHeight="44" fontSize="17" alignment="MiddleLeft">1. In Trench Companion: Export Warband, '
+        .. 'style "TTS JSON", Copy to Clipboard.</Text>')
+    row(22, '<Text preferredHeight="22" fontSize="17" alignment="MiddleLeft">2. Click the box and paste it (Ctrl+V):</Text>')
     row(40, '<InputField id="importBox" preferredHeight="40" fontSize="17" lineType="SingleLine" '
-        .. 'characterLimit="0" onEndEdit="ui_importText"></InputField>')
+        .. 'onEndEdit="ui_importText"></InputField>')
     row(44, '<HorizontalLayout preferredHeight="44" spacing="6">'
         .. '<Button onClick="ui_importGo" colors="' .. COL_ON .. '" fontSize="19">Spawn warband</Button>'
         .. '<Button onClick="ui_importCancel" colors="' .. COL_ROW .. '" fontSize="19">Cancel</Button></HorizontalLayout>')
@@ -440,37 +425,52 @@ local function buildXml()
         elseif not fe then
             text(cx, y - 0.4, LIST_W, 0.8, "Pick a faction on the left.", 'fontSize="26" alignment="UpperLeft"')
         else
-            text(cx, y - 0.22, LIST_W, 0.44, fe.name, 'fontSize="30" fontStyle="Bold" alignment="MiddleLeft"')
-            y = y - 0.5
-            -- Filter tabs: All models, Vanilla, each subfaction; wrapped into rows.
-            local tabs = {{id = "", name = "All models"}, {id = "_", name = "Vanilla"}}
-            for _, sf in ipairs(fe.subfactions or {}) do tabs[#tabs + 1] = sf end
-            local tx = lx
-            for _, t in ipairs(tabs) do
-                local w = 0.3 + #t.name * TAB_CHAR
-                if tx > lx and tx + w > lx + LIST_W then tx, y = lx, y - TAB_H - 0.08 end
-                local chosen = (t.id == "" and sel.sub == nil) or t.id == sel.sub
-                put("Button", tx + w / 2, y - TAB_H / 2, w, TAB_H, 'id="sub:' .. t.id .. '" onClick="ui_click" fontSize="20" textColor="'
-                    .. COL_TEXT .. '" colors="' .. (chosen and COL_ON or COL_ROW) .. '"', xmlEscape(t.name))
-                tx = tx + w + 0.08
+            local tint = TINTS[fe.id] or TINTS["default"]
+            -- A plate, top left corner at (x, y): on = printed in full (chosen / on the table).
+            local function plate(style, name, x, y, w, h, id, on, dim)
+                local img, c = labels[style .. (on and "_on" or "") .. ":" .. name], tint[dim and 2 or 1]
+                if img then
+                    put("Button", x + w / 2, y - h / 2, w, h, 'id="' .. xmlEscape(id) .. '" onClick="ui_click" image="p_' .. img
+                        .. '" colors="' .. c .. '|#FFFFFF|#B0B0B0|' .. c .. '"')
+                else
+                    row(x + w / 2, y - h / 2, w, h, id, on and COL_ON or COL_ROW, name)
+                end
             end
-            y = y - TAB_H - 0.2
-            -- Units with their model counts under the filter, then the mercenaries it hires.
-            local any = false
-            local function unitRow(f, u, merc)
+
+            -- Subfactions (Mercenaries have none: only units then).
+            local ux = lx
+            if #(fe.subfactions or {}) > 0 then
+                ux = lx + SUB_W + 0.15
+                local sy = top
+                local function subPlate(id, name)
+                    plate("sub", name, lx, sy, SUB_W, SUB_H, "sub:" .. id, id == (sel.sub or ""))
+                    sy = sy - SUB_H - SUB_GAP
+                end
+                subPlate("", "All models")
+                subPlate("_", "Vanilla")
+                for _, sf in ipairs(fe.subfactions) do subPlate(sf.id, sf.name) end
+            end
+
+            -- Units with their model counts for the chosen subfaction; dimmed = none made for it,
+            -- the vanilla ones are used. Units without models are left out.
+            for _, u in ipairs(fe.units) do
                 local count, fallback = unitCount(u)
-                if count == 0 then return end
-                any = true
-                local key = unitKey(f, u.id)
-                row(cx, y - ROW_H / 2, LIST_W, ROW_H, "unit:" .. key, blocks[key] and COL_ON or COL_ROW,
-                    u.name .. (merc and " (merc)" or "") .. (fallback and " (vanilla)" or ""), count)
-                y = y - ROW_H - 0.06
+                if count > 0 then
+                    local key = unitKey(fe.id, u.id)
+                    local on = blocks[key] ~= nil
+                    local dim = fallback and not on
+                    plate("unit", u.name, ux, y, UNIT_W, UNIT_H, "unit:" .. key, on, dim)
+                    local img, nx, ny = labels["num:" .. count], ux + UNIT_W - NUM_W / 2 - 0.04, y - UNIT_H / 2
+                    if img then
+                        put("Image", nx, ny, NUM_W, UNIT_H, 'raycastTarget="false" image="p_' .. img .. '" color="'
+                            .. (on and "#000000" or tint[dim and 2 or 1]) .. '"')
+                    else
+                        text(nx, ny, NUM_W, UNIT_H, count, 'raycastTarget="false" alignment="MiddleCenter"')
+                    end
+                    y = y - UNIT_H - UNIT_GAP
+                end
             end
-            for _, u in ipairs(fe.units) do unitRow(fe.id, u) end
-            for _, u in ipairs(hiredUnits(fe)) do unitRow(MERC, u, true) end
-            y = y - 0.1
-            row(cx, y - ROW_H / 2, LIST_W, ROW_H, "all", any and COL_ALL or COL_ROW,
-                any and "Spawn whole faction" or "No models for this filter")
+            if y < top then plate("all", "Spawn all units", ux, y - 0.1, UNIT_W, UNIT_H, "all") end
         end
     end
 
@@ -514,17 +514,15 @@ local function buildXml()
         area(ax, y0, UPD_W, UPD_D)
         text(cx, far - 0.4, UPD_W - 0.5, 0.5, "Update warband",
             'raycastTarget="false" fontSize="34" fontStyle="Bold" alignment="MiddleLeft"')
-        text(cx, far - 1.4, UPD_W - 0.5, 1.5, "Put all its models in here and paste the new code (made like an import code). They get "
-            .. "their new name and rules. New members are spawned, dead ones go to a graveyard. A board to the right "
-            .. "shows it all first, so you can correct it.",
+        text(cx, far - 1.4, UPD_W - 0.5, 1.5, "Put all models in here and paste the new TC export JSON.",
             'raycastTarget="false" fontSize="22" alignment="UpperLeft"')
         put("InputField", cx, far - 2.45, UPD_W - 0.5, ROW_H, 'id="updateBox" fontSize="20" lineType="SingleLine" '
-            .. 'characterLimit="0" onEndEdit="ui_updateText"')
+            .. 'onEndEdit="ui_updateText"')
         row(ax + 0.25 + 1.3, far - 3, 2.6, ROW_H, "updatego", COL_ALL, "Update warband")
-        -- The box is read once in onEndEdit, like the import box. Re-rendering empties it, so a
-        -- code that is still remembered is mentioned beside the button.
+        -- The box is read once in onEndEdit, like the import box. Re-rendering empties it, so an
+        -- export that is still remembered is mentioned beside the button.
         if updateText ~= "" then
-            text(ax + 3 + 1.4, far - 3, 2.8, 0.5, "Your last code is kept: press the button, or paste another.",
+            text(ax + 3 + 1.4, far - 3, 2.8, 0.5, "Your last export is kept: press the button, or paste another.",
                 'raycastTarget="false" fontSize="18" color="' .. COL_EXT .. '" alignment="MiddleLeft"')
         end
     end
@@ -831,7 +829,6 @@ local function queueBlock(key, label, items, note, memoKey)
     saveState()
 end
 
--- Hired mercenaries spawned from a faction's menu get that faction's activation icon.
 -- Sorts a unit's entries by theme for "All models": Vanilla first, then the open faction's
 -- subfactions in menu order, then other factions' (themes on mercenaries). A model made for
 -- several goes under the first of them. Returns the sorted entries and each one's heading
@@ -879,7 +876,7 @@ local function queueUnit(f, unit, entries)
     local items, groups = {}, {}
     if not sel.sub then entries, groups = groupByTheme(entries) end
     for i, e in ipairs(entries) do
-        items[#items + 1] = {e = e, state = {f = sel.f or f, u = unit.id}, group = groups[i]}
+        items[#items + 1] = {e = e, state = {f = f, u = unit.id}, group = groups[i]}
     end
     queueBlock(unitKey(f, unit.id), unit.name .. " (" .. #entries .. ")", items)
 end
@@ -990,15 +987,20 @@ local function matchModel(modelId)
     return importBase[base]
 end
 
+-- Equipment details (range, keywords) by item name, from config/equipment.json. The export
+-- only has names and types; this table was read from Trench Companion's battlekit pages.
+local equipment = nil
+
+-- The texts on a warband's models. In a block of its own: Lua allows 200 local names per script,
+-- and only these are used outside.
+local memberName, nameBlock, readName, describe
+do
+
 local function joinField(list, field)
     local out = {}
     for _, e in ipairs(list or {}) do out[#out + 1] = tostring(e[field]) end
     return table.concat(out, ", ")
 end
-
--- Equipment details (range, keywords) by item name, from config/equipment.json. The export
--- only has names and types; this table was read from Trench Companion's battlekit pages.
-local equipment = nil
 
 -- How each equipment type is shown: symbol, colour, whether its range is listed, and the
 -- order of the groups. Matches the stat blocks Niklas uses on his models.
@@ -1021,20 +1023,20 @@ end
 -- What stands around the player's name in the nickname (readName finds it by them).
 local NAME_OPEN, NAME_CLOSE = "[b]☩☩ ", " ☩☩[/b]"
 
-local function memberName(m) return tostring(m.name or m["model-name"]) end
+function memberName(m) return tostring(m.name or m["model-name"]) end
 
 -- Nickname: the player's name, the model type, the stat line and the keywords.
-local function nameBlock(m)
+function nameBlock(m)
     return NAME_OPEN .. memberName(m) .. NAME_CLOSE .. "\n"
         .. "(" .. tostring(m["model-name"]) .. ")\n"
-        .. "[b][89E1E3]" .. tostring(m["stat-move"]) .. "[-][/b] | [b][fa8231]Mel. " .. tostring(m["stat-melee"])
-        .. "D[-][/b] | [b][C966E5]Ran. " .. tostring(m["stat-ranged"]) .. "D[-][/b] | [b][b2b7be]Arm. "
-        .. tostring(m["stat-armour"]) .. "[-][/b]\n"
+        .. "[b][89E1E3]" .. tostring(m["stat-move"] or "-") .. "[-][/b] | [b][fa8231]Mel. " .. tostring(m["stat-melee"] or "-")
+        .. "D[-][/b] | [b][C966E5]Ran. " .. tostring(m["stat-ranged"] or "-") .. "D[-][/b] | [b][b2b7be]Arm. "
+        .. tostring(m["stat-armour"] or "-") .. "[-][/b]\n"
         .. joinField(m.keywords, "keyword-name")
 end
 
 -- The player's name and the model type from a nickname built by nameBlock, or nil if it isn't one.
-local function readName(nickname)
+function readName(nickname)
     if string.sub(nickname, 1, #NAME_OPEN) ~= NAME_OPEN then return nil end
     local sep = NAME_CLOSE .. "\n("
     local a = string.find(nickname, sep, #NAME_OPEN + 1, true)
@@ -1045,7 +1047,7 @@ end
 
 -- Description: equipment grouped by type (with range and keywords from the equipment table),
 -- then abilities and upgrades, then advancements and injuries.
-local function describe(m)
+function describe(m)
     local items = {}
     for i, e in ipairs(m.equipment or {}) do
         local style = EQUIP_STYLE[e["equipment-type"]] or EQUIP_STYLE["equipment"]
@@ -1085,6 +1087,8 @@ local function describe(m)
     return table.concat(lines, "\n")
 end
 
+end   -- of the texts
+
 -- Which catalog models a warband member may get: the first non-empty of
 --   1. models picked for imports of the chosen subfaction (i contains it),
 --   2. models made for that subfaction (s contains it),
@@ -1116,6 +1120,20 @@ local function importPicks(all, theme, vanillaKeys)
     return all
 end
 
+-- Stand-in for a member the catalog has no model for (homebrew, new units): a 32 mm base with a
+-- question mark. It is a warband member like the others, so any model dropped on it replaces it.
+local STANDIN_SIZE = 32 / 25.4
+local function standIn()
+    local art = labels["base:?"]
+    local scale = STANDIN_SIZE / 2   -- a round Custom_Tile is 2" wide at scale 1
+    return {w = STANDIN_SIZE, d = STANDIN_SIZE, json = JSON.encode({
+        Name = "Custom_Tile", Transform = {posX = 0, posY = 0, posZ = 0, rotX = 0, rotY = 0, rotZ = 0, scaleX = scale, scaleY = 1, scaleZ = scale},
+        ColorDiffuse = {r = 0.25, g = 0.23, b = 0.2}, Locked = false, Grid = false, Snap = false, Autoraise = true, Sticky = true, Tooltip = true,
+        CustomImage = {ImageURL = art and (ART_BASE .. art .. ".png") or ICONS["default"], ImageSecondaryURL = "", ImageScalar = 1, WidthScale = 0,
+                       CustomTile = {Type = 2, Thickness = 0.15, Stackable = false, Stretch = true}},
+    })}
+end
+
 -- The parts below are shared by the import and by Update warband.
 
 -- The id in the memo of a warband's objects ("<token>|warband/<id>"): Trench Companion's, or
@@ -1138,21 +1156,13 @@ local function warbandFaction(models)
 end
 
 -- Finds each member's unit by its Trench Companion model id, whatever faction is open in the
--- console. Returns {m = member, hit = its unit} for each one found, and the model names that
--- aren't in the catalog: a list and how often each occurs.
+-- console. Returns {m = member, hit = its unit, or nil if the catalog has none} for each.
 local function resolveMembers(models)
-    local members, order, missing = {}, {}, {}
+    local members = {}
     for _, m in ipairs(models) do
-        local hit = type(m["model-id"]) == "string" and matchModel(m["model-id"]) or nil
-        if hit then
-            members[#members + 1] = {m = m, hit = hit}
-        else
-            local name = tostring(m["model-name"] or m["model-id"])
-            if not missing[name] then order[#order + 1] = name end
-            missing[name] = (missing[name] or 0) + 1
-        end
+        members[#members + 1] = {m = m, hit = type(m["model-id"]) == "string" and matchModel(m["model-id"]) or nil}
     end
-    return members, order, missing
+    return members
 end
 
 -- Downloads each unit file the members need once, then calls done(unit key -> entries). A unit
@@ -1160,8 +1170,8 @@ end
 local function loadUnits(members, done)
     local units, seen, entriesByKey, i = {}, {}, {}, 0
     for _, mb in ipairs(members) do
-        local key = unitKey(mb.hit.f, mb.hit.unit.id)
-        if not seen[key] then
+        local key = mb.hit and unitKey(mb.hit.f, mb.hit.unit.id)
+        if key and not seen[key] then
             seen[key] = true
             units[#units + 1] = mb.hit
         end
@@ -1191,20 +1201,25 @@ end
 
 -- Gives each member a catalog model of its unit; copies of the same unit get different models
 -- where the catalog has several. The export doesn't name the warband's subfaction, so models
--- come from the vanilla picks. Returns queueBlock items and the members left without a model.
-local function memberItems(members, entriesByKey, faction)
+-- come from the vanilla picks. Returns queueBlock items, and {m, hit} for the members without a
+-- model. With standIns those get an item too: a stand-in base.
+local function memberItems(members, entriesByKey, faction, standIns)
     local items, failed, used = {}, {}, {}
     for _, mb in ipairs(members) do
-        local key, uid = unitKey(mb.hit.f, mb.hit.unit.id), mb.hit.unit.id
-        local merc = mb.hit.f == MERC and faction ~= nil
-        local list = importPicks(entriesByKey[key] or {}, nil, merc and {faction, "_"} or {"_"})
-        if #list > 0 then
-            used[key] = (used[key] or 0) + 1
-            local e = list[(used[key] - 1) % #list + 1]
-            items[#items + 1] = {m = mb.m, e = e, name = nameBlock(mb.m), desc = describe(mb.m),
+        local e, uid = nil, nil
+        if mb.hit then
+            local key = unitKey(mb.hit.f, mb.hit.unit.id)
+            local merc = mb.hit.f == MERC and faction ~= nil
+            local list = importPicks(entriesByKey[key] or {}, nil, merc and {faction, "_"} or {"_"})
+            if #list > 0 then
+                used[key] = (used[key] or 0) + 1
+                e, uid = list[(used[key] - 1) % #list + 1], mb.hit.unit.id
+            end
+        end
+        if not e then failed[#failed + 1] = mb end
+        if e or standIns then
+            items[#items + 1] = {m = mb.m, e = e or standIn(), name = nameBlock(mb.m), desc = describe(mb.m),
                                  state = {f = faction, u = uid, member = true}}
-        else
-            failed[#failed + 1] = mb.m
         end
     end
     return items, failed
@@ -1225,14 +1240,21 @@ local function queueWarband(warband, items)
         "To swap a model: drop any other model on it (while it stands here)", memoKey)
 end
 
--- Spawns a whole warband on one platform.
+-- Spawns a whole warband on one platform. Nobody is left out: a member without a catalog model
+-- gets a stand-in base (standIn).
 local function importWarband(warband, done)
     local models = warband.models or {}
-    local members, order, missing = resolveMembers(models)
+    local members = resolveMembers(models)
     loadUnits(members, function(entriesByKey)
         -- Without the equipment details only the names are shown.
         loadEquipment(function()
-            local items = memberItems(members, entriesByKey, warbandFaction(models))
+            local items, failed = memberItems(members, entriesByKey, warbandFaction(models), true)
+            local order, missing = {}, {}   -- missing: name -> number of stand-ins
+            for _, mb in ipairs(failed) do
+                local name = tostring(mb.m["model-name"] or mb.m["model-id"])
+                if not missing[name] then order[#order + 1] = name end
+                missing[name] = (missing[name] or 0) + 1
+            end
             queueWarband(warband, items)
             flushQueue(function() done(#items, order, missing) end)
         end)
@@ -1314,7 +1336,15 @@ local function applyIndex(text)
     buildMenuFactions()
     buildImportIndex()
     if sel.f and not factionById[sel.f] then sel.f, sel.sub = nil, nil end
+    if sel.f and #(factionById[sel.f].subfactions or {}) == 0 then sel.sub = nil end   -- shows no variants to change it
     setStatus("Catalog version " .. tostring(data.version) .. " loaded. Pick a faction on the left, then click units to spawn them.")
+    fetch(ART_BASE .. "labels.json?v=" .. os.time(), function(json)
+        local read, list = pcall(JSON.decode, json or "")
+        if not read or type(list) ~= "table" then return end   -- plain buttons then
+        labels = list
+        loadAssets()
+        render()
+    end)
     -- The model script is fetched with a timestamp: it can change without a catalog update.
     fetch(RAW_BASE .. "tts/model.lua?v=" .. os.time(), function(text)
         if not text then
@@ -1410,10 +1440,16 @@ end
 function ACTIONS.sub(id)
     sel.sub = (id ~= "" and id) or nil
     saveState()
-    render()
+    local fe, dimmed = factionById[sel.f], false
+    for _, u in ipairs(fe and fe.units or {}) do
+        local count, fallback = unitCount(u)
+        dimmed = dimmed or (fallback and count > 0)
+    end
+    setStatus("Click a unit to spawn it, click it again to remove it."
+        .. (dimmed and " Dimmed units have no models of their own for this subfaction: you get the vanilla ones." or ""))
 end
 
--- key = "faction/unit" (a hired mercenary is listed under the faction that hires it).
+-- key = "faction/unit".
 function ACTIONS.unit(key)
     if not notBusy() or not index then return end
     local slash = string.find(key or "", "/", 1, true)
@@ -1476,7 +1512,7 @@ function ACTIONS.import()
     if not notBusy() then return end
     listMode, importText = "import", ""
     setStatus('In Trench Companion: Export Warband, export style "TTS JSON", Copy to Clipboard. '
-        .. "Then follow the steps in the import box.")
+        .. "Then paste it into the import box.")
 end
 
 -- Extend UI shows / hides its drop area; the faction defaults to the one open in the console.
@@ -1497,7 +1533,7 @@ function ACTIONS.update()
         blocks.update = {x = x, z = z, w = UPD_W, d = UPD_D}
     end
     saveState()
-    setStatus(blocks.update and "Put all models of the warband into the Update area, paste its new code there, then press "
+    setStatus(blocks.update and "Put all models of the warband into the Update area, paste its new export there, then press "
         .. "Update warband." or "Update area hidden.")
 end
 
@@ -1558,10 +1594,10 @@ end
 -- script starts fresh (new id; destroying the old one releases its dice).
 
 -- The figures lying in an area of the console: ax = left edge, y0 = edge toward the player.
-local function figuresIn(ax, y0, w, d)
+local function figuresIn(ax, y0, w, d, standIns)
     local out, s = {}, self.getScale()
     for _, o in ipairs(getAllObjects()) do
-        if o ~= self and FIGURES[o.name] then
+        if o ~= self and (FIGURES[o.name] or (standIns and o.name == "Custom_Tile" and string.find(o.getName(), "☩☩ ", 1, true))) then
             local l = self.positionToLocal(o.getPosition())
             local x, y = -l.x * s.x, -l.z * s.z   -- the console's coordinates (see toWorld)
             if x >= ax and x <= ax + w and y >= y0 and y <= y0 + d then out[#out + 1] = o end
@@ -1569,6 +1605,8 @@ local function figuresIn(ax, y0, w, d)
     end
     return out
 end
+
+do   -- a block, for the same reason as the models' texts (Lua's 200 local names)
 
 local SCRIPT_TAGS = {[MODEL_TAG] = true, TCUIOperative = true}   -- added by the model script
 
@@ -1626,42 +1664,15 @@ end
 function ACTIONS.extendapply() rescript(true) end
 function ACTIONS.extendremove() rescript(false) end
 
+end
+
 -- ============ WARBAND IMPORT CALLBACKS (XML) ============
--- Unpacks a code from the converter page ("TCM1" + JSON, see docs/index.html) into the shape
--- of Trench Companion's TTS export that importWarband reads. Returns nil if it isn't a code.
-local function decodeWarband(text)
-    text = string.gsub(text or "", "^%s+", "")
-    if string.sub(text, 1, 4) ~= "TCM1" then return nil end
-    local ok, c = pcall(JSON.decode, string.sub(text, 5))
-    if not ok or type(c) ~= "table" or type(c.s) ~= "table" or type(c.m) ~= "table" then return nil end
-    local S = c.s
-    local function str(i) return S[(tonumber(i) or -1) + 1] end   -- indexes are 0-based
-    local function list(ids, field)
-        local out = {}
-        for _, i in ipairs(ids or {}) do out[#out + 1] = {[field] = str(i)} end
-        return out
-    end
-    local models = {}
-    for _, m in ipairs(c.m) do
-        local equipment = {}
-        for _, e in ipairs(m[8] or {}) do
-            local abilities = {}
-            for k = 3, #e do abilities[#abilities + 1] = {["ability-name"] = str(e[k])} end
-            equipment[#equipment + 1] = {["equipment-name"] = str(e[1]), ["equipment-type"] = str(e[2]),
-                                         ["equipment-abilities"] = abilities}
-        end
-        models[#models + 1] = {
-            ["model-id"] = str(m[1]), ["model-name"] = str(m[2]), name = str(m[3]),
-            ["stat-move"] = str(m[4]), ["stat-melee"] = str(m[5]), ["stat-ranged"] = str(m[6]), ["stat-armour"] = str(m[7]),
-            equipment = equipment,
-            abilities = list(m[9], "ability-name"),
-            upgrades = list(m[10], "upgrade-name"),
-            advancements = list(m[11], "advancement-name"),
-            injuries = list(m[12], "injury-name"),
-            keywords = list(m[13], "keyword-name"),
-        }
-    end
-    return {["warband-name"] = c.n, ["warband-id"] = c.i, models = models}
+-- Trench Companion's TTS export (JSON) as a table, or nil if the text isn't a complete one.
+local function readExport(text)
+    if not string.find(text, "^%s*{") then return nil end
+    local ok, data = pcall(JSON.decode, text)
+    if not ok or type(data) ~= "table" or type(data.models) ~= "table" or #data.models == 0 then return nil end
+    return data
 end
 
 function ui_importCancel()
@@ -1673,10 +1684,10 @@ function ui_importText(player, value) importText = value or "" end
 
 function ui_importGo()
     if busy then return end
-    local warband = decodeWarband(importText)
-    if not warband or #warband.models == 0 then
-        setStatus("That isn't a warband code. Make one on the page in the import box from your Trench Companion "
-            .. "TTS export, copy it with the Copy button and paste it there.")
+    local warband = readExport(importText)
+    if not warband then
+        setStatus("That isn't a complete Trench Companion export. There: Export Warband, export style \"TTS JSON\", "
+            .. "Copy to Clipboard. Then paste all of it into the import box. (TTS versions before 2.0 cut long texts off.)")
         return
     end
     listMode, importText, busy = "units", "", true
@@ -1688,14 +1699,14 @@ function ui_importGo()
         if #order > 0 then
             local parts = {}
             for _, name in ipairs(order) do parts[#parts + 1] = name .. (missing[name] > 1 and (" x" .. missing[name]) or "") end
-            text = text .. " Not in the catalog yet: " .. table.concat(parts, ", ")
+            text = text .. " No model yet, so a \"?\" base stands in: " .. table.concat(parts, ", ") .. "."
         end
         setStatus(text)
     end)
 end
 
 -- ============ UPDATE WARBAND ============
--- Models of a warband on the table get their new name and rules from a new code. They are never
+-- Models of a warband on the table get their new name and rules from a new export. They are never
 -- respawned, so position, look, dice, tokens and activation stay. Nothing is ever deleted.
 
 -- Two models nobody can tell apart by their texts.
@@ -1703,7 +1714,7 @@ local function twins(a, b) return a ~= b and a.nick == b.nick and a.desc == b.de
 
 local function unchanged(fig, m) return fig.desc == describe(m) and fig.nick == nameBlock(m) end
 
--- Finds the model of each member. figures = {{obj, name, type, desc}}, models = the code's members.
+-- Finds the model of each member. figures = {{obj, name, type, desc}}, models = the export's members.
 -- Returns
 --   pairs: {{fig =, m =, exact = nothing changed, sure = exact, or a name of its own nobody else has}}
 --   figs:  figures without a member
@@ -1950,7 +1961,7 @@ local function applyUpdate(job, result, player)
     local warband = job.warband
     busy = true
     setStatus("Updating " .. tostring(warband["warband-name"] or "Warband") .. "...")
-    local members, order, missing = resolveMembers(result.new)
+    local members = resolveMembers(result.new)
     loadUnits(members, function(entriesByKey)
         local items, failed = memberItems(members, entriesByKey, warbandFaction(warband.models))
         -- A recruit keeps the look it had on the board.
@@ -1990,15 +2001,16 @@ local function applyUpdate(job, result, player)
                 return out
             end
             for _, it in ipairs(items) do spawned[#spawned + 1] = who(readName(it.name)) end
-            local uncatalogued = {}
-            for _, name in ipairs(order) do
-                for _ = 1, missing[name] do uncatalogued[#uncatalogued + 1] = name end
+            local uncatalogued, notLoaded = {}, {}
+            for _, mb in ipairs(failed) do
+                if mb.hit then notLoaded[#notLoaded + 1] = mb.m
+                else uncatalogued[#uncatalogued + 1] = tostring(mb.m["model-name"] or mb.m["model-id"]) end
             end
             report(player, {
                 {"Updated", updated}, {"Spawned", spawned}, {"Left in Incoming", memberNames(result.waiting)},
-                {"To the graveyard", names(result.gone)}, {"Kept, not in the code", names(result.kept)},
+                {"To the graveyard", names(result.gone)}, {"Kept, not in the export", names(result.kept)},
                 {"Model deleted meanwhile", deleted}, {"Not in the catalog", uncatalogued},
-                {"Could not download", memberNames(failed)}, {"Other warband", names(job.others)},
+                {"Could not download", memberNames(notLoaded)}, {"Other warband", names(job.others)},
                 {"Not a warband model", names(job.ignored)},
             })
         end)
@@ -2009,7 +2021,7 @@ end
 -- Where every model of an update stands. The board opens with suggestions; from then on only the
 -- player's moves count, and only what is certain follows from them. That is worked out from
 -- scratch after each move, so taking a move back also takes back what followed from it.
--- Pieces: figures (the player's models) and members of the code (shown as "incoming" models).
+-- Pieces: figures (the player's models) and members of the export (shown as "incoming" models).
 --   rules = {figs, ms, home, pins}
 --   home[member] = the figure that is surely its model: nothing changed, or the same unique name
 --   pins[member] = a figure (is that model), "recruit" or "incoming" (put back: stays there)
@@ -2138,7 +2150,7 @@ end
 --   pairs, same, new, waiting: the members: shown beside their model, surely matched ones (they
 --            can have changes too), to spawn, undecided
 --   gone, kept: the other figures: dead, and those the player keeps although nobody claims them
---   matches: the result is the warband of the code
+--   matches: the result is the warband of the export
 local function sortBoard(rules)
     local pins, at, taken = rules.pins, {}, {}   -- taken: figure -> its member
     for _, m in ipairs(rules.ms) do
@@ -2178,7 +2190,7 @@ local function sortBoard(rules)
     local waiting = 0
     for _, m in ipairs(rules.ms) do if at[m] == "incoming" then waiting = waiting + 1 end end
     if waiting == 0 then
-        -- Everyone in the code has a model or is new: who is left isn't in the warband any more.
+        -- Everyone in the export has a model or is new: who is left isn't in the warband any more.
         for _, f in ipairs(free) do if not pins[f] then at[f] = "grave" end end
     elseif #free == 0 then
         -- No model left that a waiting member could be.
@@ -2455,14 +2467,14 @@ local function refreshBoard(dropped)
     render()
 end
 
--- Why Done would not end with the warband of the code, or nil if it would.
+-- Why Done would not end with the warband of the export, or nil if it would.
 function boardWarning()
     local r, parts, unknown = board.r, {}, 0
     for _, m in ipairs(r.new) do if not board.items[m] then unknown = unknown + 1 end end
     if #r.waiting > 0 then parts[#parts + 1] = #r.waiting .. " left in Incoming" end
-    if #r.kept > 0 then parts[#parts + 1] = #r.kept .. " survivor(s) not in the code" end
+    if #r.kept > 0 then parts[#parts + 1] = #r.kept .. " survivor(s) not in the export" end
     if unknown > 0 then parts[#parts + 1] = unknown .. " recruit(s) not in the catalog" end
-    return #parts > 0 and ("Doesn't match the code: " .. table.concat(parts, ", ")) or nil
+    return #parts > 0 and ("Doesn't match the export: " .. table.concat(parts, ", ")) or nil
 end
 
 -- Opens the board for job = {warband, others, ignored, match}.
@@ -2644,7 +2656,7 @@ function ui_doneExit() showWarning(false) end
 function ACTIONS.boardcancel()
     if not board or not notBusy() then return end
     closeBoard(true)
-    setStatus("Cancelled: nothing was changed, all models are back where they stood. The code is kept: press Update warband to "
+    setStatus("Cancelled: nothing was changed, all models are back where they stood. The export is kept: press Update warband to "
         .. "start again.")
 end
 
@@ -2656,25 +2668,25 @@ function ACTIONS.updatego(_, player)
         setStatus("Finish the comparison board first (Done or Cancel).")
         return
     end
-    local warband = decodeWarband(updateText)
-    if not warband or #warband.models == 0 then
+    local warband = readExport(updateText)
+    if not warband then
         updateText = ""
-        setStatus("That isn't a warband code, so nothing was changed. Make one like an import code (see Import) and "
-            .. "paste it into the Update area.")
+        setStatus("That isn't a complete Trench Companion export, so nothing was changed. There: Export Warband, export style "
+            .. "\"TTS JSON\", Copy to Clipboard. Then paste all of it into the Update area.")
         return
     end
     local wname = tostring(warband["warband-name"] or "Warband")
     local ax, y0 = updateArea()
-    local objects = figuresIn(ax, y0, UPD_W, UPD_D)
+    local objects = figuresIn(ax, y0, UPD_W, UPD_D, true)
     if #objects == 0 then
         setStatus("No models in the Update area, so nothing was changed. Put the models of " .. wname
             .. " in, then press Update warband again.")
         return
     end
     local figures, renamed, others, ignored = readFigures(objects, warbandId(warband))
-    -- Without this check a code for the wrong warband would spawn that whole warband.
+    -- Without this check an export for the wrong warband would spawn that whole warband.
     if #figures + #renamed == 0 then
-        setStatus("No model in the Update area belongs to " .. wname .. ", so nothing was changed. Is it the right code?")
+        setStatus("No model in the Update area belongs to " .. wname .. ", so nothing was changed. Is it the right export?")
         return
     end
 
@@ -2693,7 +2705,7 @@ function ACTIONS.updatego(_, player)
         for _, p in ipairs(match.pairs) do if not p.exact then changed = changed + 1 end end
         if changed == 0 then
             updateText = ""
-            setStatus("Nothing to update: all " .. #match.pairs .. " models of " .. wname .. " are as in the code.")
+            setStatus("Nothing to update: all " .. #match.pairs .. " models of " .. wname .. " are as in the export.")
             return
         end
         openBoard({warband = warband, others = others, ignored = ignored, match = match})

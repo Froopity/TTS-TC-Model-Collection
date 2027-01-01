@@ -50,34 +50,10 @@ def serve():
     return server
 
 
-def warband_code(sample="example-export-new-antioch.json"):
-    """The converter page's code (docs/index.html makeCode) for a sample export in legacy/."""
-    return make_code(json.loads((ROOT / "legacy" / sample).read_text(encoding="utf-8")))
-
-
-def make_code(exp):
-    """(code, number of models) for an export."""
-    strings, index = [], {}
-
-    def s(x):
-        x = "" if x is None else str(x)
-        if x not in index:
-            index[x] = len(strings)
-            strings.append(x)
-        return index[x]
-
-    def names(lst, field):
-        return [s(e.get(field)) for e in (lst or [])]
-
-    models = [[s(m.get("model-id")), s(m.get("model-name")), s(m.get("name")), s(m.get("stat-move")),
-               s(m.get("stat-melee")), s(m.get("stat-ranged")), s(m.get("stat-armour")),
-               [[s(e.get("equipment-name")), s(e.get("equipment-type"))] + names(e.get("equipment-abilities"), "ability-name")
-                for e in (m.get("equipment") or [])],
-               names(m.get("abilities"), "ability-name"), names(m.get("upgrades"), "upgrade-name"),
-               names(m.get("advancements"), "advancement-name"), names(m.get("injuries"), "injury-name"),
-               names(m.get("keywords"), "keyword-name")] for m in exp["models"]]
-    return "TCM1" + json.dumps({"n": exp.get("warband-name") or "Warband", "i": exp.get("warband-id"),
-                                "s": strings, "m": models}, separators=(",", ":"), ensure_ascii=False), len(models)
+def warband_export(sample="example-export-new-antioch.json"):
+    """A sample Trench Companion export from legacy/ as players paste it, and its number of models."""
+    text = (ROOT / "legacy" / sample).read_text(encoding="utf-8")
+    return text, len(json.loads(text)["models"])
 
 
 def wait_for(fn, timeout=60, step=0.5):
@@ -210,9 +186,9 @@ end return r""")
     wait_for(lambda: count("|" + gkey, model_only=False) == 0, timeout=20)
 
     # --- warband import --------------------------------------------------------------------
-    code, members = warband_code()
+    export, members = warband_export()
     t0 = time.time()
-    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
+    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(export)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: count("|warband/") >= members and count("|warband/"), timeout=90)
     t.check(f"import: {members} warband members", n == members, n)
     print(f"     (import took {time.time() - t0:.1f} s)")
@@ -227,8 +203,8 @@ end""")
 
     # Homebrew (Synod of Strategic Prophecy): every model id of it finds a model of its own
     # units; the faction is in the console's menu only when turned on in Settings.
-    code, members = warband_code("example-export-synod.json")
-    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(code)}) ui_importGo() return 0", guid=hub)
+    export, members = warband_export("example-export-synod.json")
+    t.lua(f"ui_click(nil, nil, 'import') ui_importText(nil, {t.long_string(export)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: count("|warband/synod-sample") >= members and count("|warband/synod-sample"), timeout=90)
     t.check(f"import: {members} Synod members", n == members, n)
     units = t.lua("""local out = {}
@@ -336,8 +312,8 @@ def update_checks(hub, status):
         m["equipment"] = [{"equipment-name": gear, "equipment-type": "melee weapon", "equipment-abilities": []}]
         return m
 
-    def code(*members):
-        return make_code({"warband-name": "TC update test", "warband-id": "tcmupdate", "models": list(members)})[0]
+    def export(*members):
+        return json.dumps({"warband-name": "TC update test", "warband-id": "tcmupdate", "models": list(members)}, ensure_ascii=False)
 
     def models():
         """Every test member on the table: name -> list of what an update could change."""
@@ -368,9 +344,9 @@ end return r""") or []
         t.lua(f"ui_updateText(nil, {t.long_string(text)}) ui_click(nil, nil, 'updatego') return 0", guid=hub)
 
     t.lua("ui_click(nil, nil, 'update') return 0", guid=hub)
-    first = code(member("Changed", "GearOld"), member("Blank", "GearOld"), member("Foreign", "GearOld"),
+    first = export(member("Changed", "GearOld"), member("Blank", "GearOld"), member("Foreign", "GearOld"),
                  member("Other", "GearOld"), member("Gone", "GearOld"), member("Twin", "GearTwinA"), member("Twin", "GearTwinB"))
-    second = code(member("Changed", "GearNew"), member("Blank", "GearNew"), member("Foreign", "GearNew"),
+    second = export(member("Changed", "GearNew"), member("Blank", "GearNew"), member("Foreign", "GearNew"),
                   member("Other", "GearNew"), member("Fresh", "GearNew"), member("Twin", "GearOld"), member("Twin", "GearNew"))
     t.lua(f"ui_importText(nil, {t.long_string(first)}) ui_importGo() return 0", guid=hub)
     n = wait_for(lambda: total() == 7, timeout=60)
@@ -407,9 +383,9 @@ end return i""")
     time.sleep(2)
     before = models()
     t.check("update: the test model is activated beforehand", before["Changed"][0]["activated"], before["Changed"])
-    press("not a code")
+    press("not an export")
     time.sleep(2)
-    t.check("update: a bad code changes nothing", models() == before and "a warband code" in status(), status())
+    t.check("update: a bad export changes nothing", models() == before and "a complete Trench Companion export" in status(), status())
 
     # The board shows four incoming models, all undecided (both Twins, Other, Fresh); Changed, Blank
     # and Foreign are matched by their names.
@@ -451,7 +427,7 @@ end return 0""")
     click("boardcancel")
     now = models()
     t.check("board: Cancel puts everything back unchanged", not incoming() and now == before, now)
-    click("updatego")   # the code is kept
+    click("updatego")   # the export is kept
     wait_for(lambda: "The board to the right" in status(), timeout=30)
     time.sleep(3)
     for twin, gear in zip(before["Twin"], ("GearOld", "GearNew")):
