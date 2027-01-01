@@ -557,7 +557,7 @@ local function buildXml()
         section(L.alive, "Survivors")
         section(L.recruit, "New recruits")
         section(L.grave, "Graveyard")
-        section(L.same, "Unchanged")
+        section(L.same, "Matched")
         if not board.compare then
             btext(L.cmp.x + L.cmp.w + 0.2, L.cmp.z + L.cmp.h / 2 - 0.15, 2.4, 0.35, "Drop a model here", 22, 'color="#A89F92"')
         end
@@ -582,7 +582,8 @@ local function buildXml()
                         if wide then
                             caption(piece, board.names[piece], b.x + 0.12, b.z + L.S + 0.06, (slot.section == "alive" and L.T or L.I) - 0.2)
                         else
-                            btext(b.x + 0.05, b.z + L.S + 0.04, L.S - 0.05, 0.45, board.names[piece], 18)
+                            btext(b.x + 0.05, b.z + L.S + 0.04, L.S - 0.05, 0.45, board.names[piece], 18,
+                                board.renew[piece] and 'color="#8FD694"' or "")
                         end
                     end
                 end
@@ -1704,7 +1705,7 @@ local function unchanged(fig, m) return fig.desc == describe(m) and fig.nick == 
 
 -- Finds the model of each member. figures = {{obj, name, type, desc}}, models = the code's members.
 -- Returns
---   pairs: {{fig =, m =, exact = nothing changed}}
+--   pairs: {{fig =, m =, exact = nothing changed, sure = exact, or a name of its own nobody else has}}
 --   figs:  figures without a member
 --   ms:    members without a figure, those with a figure of the same name first
 -- Pairs are suggestions: the player sees and corrects them on the comparison board.
@@ -1790,6 +1791,12 @@ local function matchFigures(figures, models)
         end
     end
     add(result.ms, new)
+    -- A name the player gave says who it is, if only one model and one member have it.
+    for _, p in ipairs(result.pairs) do
+        local name = p.fig.name
+        p.sure = p.exact or (name ~= "" and name ~= p.fig.type and name == memberName(p.m)
+            and name ~= tostring(p.m["model-name"]) and figCount[name] == 1 and mCount[name] == 1)
+    end
     return result
 end
 
@@ -1952,7 +1959,10 @@ local function applyUpdate(job, result, player)
             if look then it.e = look.e end
         end
         local updated, deleted, spawned = {}, {}, {}
-        for _, p in ipairs(result.pairs) do
+        local writes = {}   -- of the matched ones, those with changes
+        for _, p in ipairs(result.pairs) do writes[#writes + 1] = p end
+        for _, p in ipairs(result.same) do if not unchanged(p.fig, p.m) then writes[#writes + 1] = p end end
+        for _, p in ipairs(writes) do
             queue[#queue + 1] = function()
                 local list = updated
                 if p.fig.obj == nil then
@@ -2001,7 +2011,7 @@ end
 -- scratch after each move, so taking a move back also takes back what followed from it.
 -- Pieces: figures (the player's models) and members of the code (shown as "incoming" models).
 --   rules = {figs, ms, home, pins}
---   home[member] = the figure it matches without any change
+--   home[member] = the figure that is surely its model: nothing changed, or the same unique name
 --   pins[member] = a figure (is that model), "recruit" or "incoming" (put back: stays there)
 --   pins[figure] = "alive" (stays in the warband) or "grave"
 
@@ -2095,9 +2105,9 @@ local function newBoard(match)
     end
     for _, want in ipairs({false, true}) do
         for _, p in ipairs(match.pairs) do
-            if (p.exact or false) == want then
+            if (p.sure or false) == want then
                 rules.figs[#rules.figs + 1], rules.ms[#rules.ms + 1] = p.fig, p.m
-                if p.exact then rules.home[p.m] = p.fig else rules.pins[p.m] = p.fig end
+                if p.sure then rules.home[p.m] = p.fig else rules.pins[p.m] = p.fig end
             end
         end
     end
@@ -2123,9 +2133,10 @@ local function placeOnBoard(rules, piece, where)
 end
 
 -- Works out where everything stands. Returns
---   at:      member -> a figure (beside that model), "incoming", "recruit" or "same" (unchanged,
---            it isn't shown); figure -> "alive", "same" (unchanged) or "grave"
---   pairs, same, new, waiting: the members: models to update, unchanged ones, to spawn, undecided
+--   at:      member -> a figure (beside that model), "incoming", "recruit" or "same" (surely
+--            matched, it isn't shown); figure -> "alive", "same" (surely matched) or "grave"
+--   pairs, same, new, waiting: the members: shown beside their model, surely matched ones (they
+--            can have changes too), to spawn, undecided
 --   gone, kept: the other figures: dead, and those the player keeps although nobody claims them
 --   matches: the result is the warband of the code
 local function sortBoard(rules)
@@ -2137,7 +2148,8 @@ local function sortBoard(rules)
     for _, f in ipairs(rules.figs) do at[f] = pins[f] == "grave" and "grave" or "alive" end
     local function isFree(f) return at[f] == "alive" and not taken[f] end
 
-    -- Unchanged members keep their model, or take a free twin of it if the player gave it to
+    -- Surely matched members keep their model (beside it if it has changes and the player moved it
+    -- to Survivors to see them), or take a free twin of it if the player gave it to
     -- someone else or buried it. If there is none, they need a decision like any other.
     local r = {at = at, pairs = {}, same = {}, new = {}, waiting = {}, gone = {}, kept = {}}
     local function hold(m, f)
@@ -2145,7 +2157,10 @@ local function sortBoard(rules)
         r.same[#r.same + 1] = {fig = f, m = m}
     end
     for _, m in ipairs(rules.ms) do
-        if not at[m] and rules.home[m] and isFree(rules.home[m]) then hold(m, rules.home[m]) end
+        local f = rules.home[m]
+        if not at[m] and f and isFree(f) then
+            if pins[f] == "alive" and not unchanged(f, m) then at[m], taken[f] = f, m else hold(m, f) end
+        end
     end
     for _, m in ipairs(rules.ms) do
         if not at[m] and rules.home[m] then
@@ -2195,9 +2210,11 @@ end
 -- A platform that shows a whole update before it happens: every change as a suggestion the player
 -- can correct by moving models (rules: see COMPARISON BOARD: RULES). Nothing is written before
 -- Done. Columns: Incoming | Compare, Survivors, New recruits | Graveyard and the buttons |
--- Unchanged, so an incoming model only goes right, then up or down. Incoming models are plain
+-- Matched, so an incoming model only goes right, then up or down. Incoming models are plain
 -- copies from the catalog without a script; the player's own models stand in Survivors, each with
--- room for its incoming model beside it. The platform is an object; names, frames and buttons are
+-- room for its incoming model beside it. Matched ones (unchanged, or the same unique name) need no
+-- comparing, so they have no incoming model; a green name = it has changes, which show once it is
+-- moved to Survivors. The platform is an object; names, frames and buttons are
 -- the spawner's own UI drawn at the platform's height (buildXml), so the spawner is locked while
 -- the board is open.
 -- board = {
@@ -2208,6 +2225,7 @@ end
 --   items, objs     member -> its catalog item (none: not in the catalog) and its object
 --   spot, slot      piece -> where it was last put; {section, number of its place there}
 --   compare, was    the piece on Compare, and the pin it had before
+--   renew           figure -> true: matched, with changes
 --   texts, glowing  piece -> {gains, loses}; objects that are highlighted
 --   wasLocked       the spawner was locked before
 -- }
@@ -2256,7 +2274,7 @@ end
 
 -- Sections as {x, z, w, h} from the board's top left corner, z toward the player. n = how many
 -- pieces the update has: waiting (undecided at the start), alive (changing models), same
--- (unchanged ones), ms (members that aren't unchanged). SPARE more fit for unchanged ones a
+-- (matched ones), ms (members that aren't matched). SPARE more fit for matched ones a
 -- player moves about; droppedPiece refuses what doesn't fit.
 local function boardLayout(n, S)
     local M, G, H = BOARD.MARGIN, BOARD.GAP, BOARD.HEAD
@@ -2381,7 +2399,8 @@ local function refreshBoard(dropped)
         end
     end
     local r = sortBoard(rules)
-    board.r = r
+    board.r, board.renew = r, {}
+    for _, p in ipairs(r.same) do board.renew[p.fig] = not unchanged(p.fig, p.m) end
 
     -- Places: a piece keeps its own while it stays in a section, new ones take the first free.
     for _, list in ipairs({rules.figs, rules.ms}) do
@@ -2415,7 +2434,7 @@ local function refreshBoard(dropped)
         move(x, z)
     end
     for _, m in ipairs(rules.ms) do
-        if r.at[m] == "same" then   -- its model is unchanged: nothing to show
+        if r.at[m] == "same" then   -- surely matched: nothing to compare
             if board.objs[m] ~= nil then board.objs[m].destruct() end
             board.objs[m], board.spot[m] = nil, nil
         elseif board.objs[m] == nil then   -- first time, or deleted by a player
@@ -2458,7 +2477,7 @@ function openBoard(job)
         local widest = 1
         for _, it in ipairs(items) do
             board.items[it.m] = it
-            if not rules.home[it.m] then widest = math.max(widest, it.e.w or 0, it.e.d or 0) end
+            if not rules.home[it.m] or not unchanged(rules.home[it.m], it.m) then widest = math.max(widest, it.e.w or 0, it.e.d or 0) end
         end
         for _, m in ipairs(rules.ms) do board.names[m] = plainName({name = memberName(m), type = m["model-name"]}) end
         for _, f in ipairs(rules.figs) do
@@ -2483,7 +2502,7 @@ function openBoard(job)
             board.L = L
             refreshBoard()
             saveState()
-            setStatus("The board to the right shows the update: green is new, red is gone. Move models to correct it, then press "
+            setStatus("The board to the right shows the update: green is new, red is gone. Models matched by name are on its right. Move models to correct it, then press "
                 .. "Done. Nothing changes before that.")
         end)
     end)
@@ -2587,7 +2606,12 @@ local function droppedPiece(obj)
             end
         elseif over(L.same) then
             for _, m in ipairs(rules.ms) do
-                if rules.home[m] == fig then placeOnBoard(rules, fig, nil) end
+                if rules.home[m] == fig then   -- as at the start: with its own member
+                    for _, other in ipairs(rules.ms) do
+                        if other == m or rules.pins[other] == fig then rules.pins[other] = nil end
+                    end
+                    placeOnBoard(rules, fig, nil)
+                end
             end
         end
     end

@@ -411,7 +411,8 @@ end return i""")
     time.sleep(2)
     t.check("update: a bad code changes nothing", models() == before and "a warband code" in status(), status())
 
-    # The board shows seven incoming models: three suggested, four undecided (both Twins, Other, Fresh).
+    # The board shows four incoming models, all undecided (both Twins, Other, Fresh); Changed, Blank
+    # and Foreign are matched by their names.
     def click(action):
         t.lua(f"ui_click(nil, nil, '{action}') return 0", guid=hub)
         time.sleep(2)
@@ -445,7 +446,7 @@ end return 0""")
     press(second)
     wait_for(lambda: "The board to the right" in status(), timeout=60)
     time.sleep(3)
-    t.check("board: opens with every change, nothing written yet", len(incoming()) == 7
+    t.check("board: opens with the undecided ones, nothing written yet", len(incoming()) == 4
             and [m["gear"] for m in models()["Changed"]] == ["GearOld"], incoming())
     click("boardcancel")
     now = models()

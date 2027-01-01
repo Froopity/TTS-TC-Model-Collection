@@ -250,7 +250,7 @@ end
 local function whereIs(o)
     local x, z = onBoard(o)
     local best, name = nil, nil
-    for _, n in ipairs({"Incoming", "Compare", "Survivors", "New recruits", "Graveyard", "Unchanged"}) do
+    for _, n in ipairs({"Incoming", "Compare", "Survivors", "New recruits", "Graveyard", "Matched"}) do
         local sx, sz = section(n)
         if x >= sx and z >= sz and (not best or sx + sz > best) then best, name = sx + sz, n end
     end
@@ -314,13 +314,19 @@ local state, pos = ann.state, ann.pos
 before = snapshot()
 update(new)
 local function untouched(list) for _, o in ipairs(list) do if not has(o, "Club") or has(o, "Sword") then return false end end return true end
-check("board: opens and shows every change, nothing is written yet", open() and #incoming() == 5 and self.locked
+check("board: opens, nothing is written yet", open() and #incoming() == 2 and self.locked
     and untouched({ann, bob, cid, dan, eve}), status())
-check("board: changed members stand beside their models as suggestions", beside(incoming("Ann"), ann) and beside(incoming("Bob"), bob)
-    and beside(incoming("Cid"), cid) and whereIs(ann) == "Survivors")
+check("named: matched without comparing, with a green name", whereIs(ann) == "Matched" and whereIs(bob) == "Matched"
+    and whereIs(cid) == "Matched" and incoming("Ann").nick == nil and xml:find('#8FD694">Ann (Yeoman)<', 1, true))
+drop(ann, "Survivors")
+check("named: moved to Survivors it shows its change", whereIs(ann) == "Survivors" and beside(incoming("Ann"), ann)
+    and xml:find(">Sword<", 1, true) and xml:find(">Club<", 1, true) and not xml:find("Gains", 1, true))
+drop(incoming("Ann"), "New recruits")
+check("named: can be pulled apart", whereIs(incoming("Ann")) == "New recruits" and whereIs(ann) == "Survivors")
+drop(ann, "Matched")
+check("named: back on Matched it is matched again", whereIs(ann) == "Matched" and incoming("Ann").nick == nil and #incoming() == 2)
 check("board: new ones wait while a model nobody claims is left", whereIs(incoming("Fay")) == "Incoming" and whereIs(eve) == "Survivors")
 check("board: another warband's model isn't on it", dan.pos.y == 1)
-check("board: the change is shown beside each pair", xml:find(">Sword<", 1, true) and xml:find(">Club<", 1, true) and not xml:find("Gains", 1, true))
 check("warning: it doesn't match the code yet", warned() == "Doesn't match the code: 2 left in Incoming, 1 survivor(s) not in the code", warned())
 ui_doneEnter() check("warning: shown on hover", uiAttribute == "boardwarn.active=true", uiAttribute)
 ui_doneExit() check("warning: hidden again", uiAttribute == "boardwarn.active=false", uiAttribute)
@@ -385,8 +391,8 @@ import(code(1, same))
 local y = named("Yeoman")
 toArea(y)
 update(code(1, {yeoman("Yeoman", "Sword"), yeoman("Yeoman", "Spear"), yeoman("Yeoman", "Club")}))
-check("one changed: only that one has an incoming model, the others are in Unchanged", #incoming() == 1 and beside(incoming("Spear"), y[2])
-    and whereIs(y[1]) == "Unchanged" and whereIs(y[3]) == "Unchanged" and not warned(), status())
+check("one changed: only that one has an incoming model, the others are in Matched", #incoming() == 1 and beside(incoming("Spear"), y[2])
+    and whereIs(y[1]) == "Matched" and whereIs(y[3]) == "Matched" and not warned(), status())
 press("boarddone")
 check("one changed: updated, all back in place", #figures() == 3 and has(y[1], "Club") and has(y[2], "Spear") and has(y[3], "Sword")
     and y[1].pos.y == 1 and y[2].pos.y == 1, status())
@@ -399,7 +405,7 @@ local two = code(1, {yeoman("Yeoman", "Club"), yeoman("Yeoman", "Mace"), yeoman(
 local home2, home3 = y[2].pos, y[3].pos
 update(two)
 check("two changed: no reason for either: both wait", #incoming() == 2 and whereIs(y[2]) == "Survivors" and whereIs(y[3]) == "Survivors"
-    and whereIs(y[1]) == "Unchanged" and whereIs(incoming("Mace")) == "Incoming" and whereIs(incoming("Pike")) == "Incoming", status())
+    and whereIs(y[1]) == "Matched" and whereIs(incoming("Mace")) == "Incoming" and whereIs(incoming("Pike")) == "Incoming", status())
 check("incoming models carry the new name and rules, no script", has(incoming("Mace"), "Mace") and not incoming("Mace").state)
 check("the board is drawn at platform height", xml:find(' %-1%d%d%.%d" width="[^"]+" height="[^"]+" id="boarddone"'))
 drop(incoming("Mace"), "Compare")
@@ -469,12 +475,14 @@ import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club")}))
 ann, bob = named("Ann")[1], named("Bob")[1]
 toArea({ann, bob})
 update(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Axe")}))
-check("unchanged: on the right, without an incoming model", whereIs(ann) == "Unchanged" and #incoming() == 1)
+check("unchanged: on the right, without an incoming model", whereIs(ann) == "Matched" and #incoming() == 0
+    and not xml:find('#8FD694">Ann', 1, true) and xml:find('#8FD694">Bob', 1, true))
 drop(ann, "Graveyard")
-check("unchanged one buried: its member shows up as a recruit", whereIs(ann) == "Graveyard" and #incoming() == 2
+check("unchanged one buried: its member shows up as a recruit", whereIs(ann) == "Graveyard" and #incoming() == 1
     and whereIs(incoming("Ann")) == "New recruits" and not warned(), warned())
-drop(ann, "Unchanged")
-check("unchanged one brought back: as before", whereIs(ann) == "Unchanged" and #incoming() == 1)
+drop(ann, "Matched")
+check("unchanged one brought back: as before", whereIs(ann) == "Matched" and #incoming() == 0)
+drop(bob, "Survivors")
 drop(ann, "Survivors")
 dropBeside(incoming("Bob"), ann)
 check("someone else on an unchanged model: its own member needs a place", beside(incoming("Bob"), ann) and #incoming() == 2
@@ -532,7 +540,7 @@ for i = 1, 3 do
             and whereIs(y[2]) == "Survivors" and whereIs(y[3]) == "Survivors" and #incoming() == 1)
     end
     dropBeside(incoming("Sword"), y[i])
-    check("twins: the other two are unchanged now (" .. i .. ")", whereIs(y[i % 3 + 1]) == "Unchanged" and not warned(), warned())
+    check("twins: the other two are unchanged now (" .. i .. ")", whereIs(y[i % 3 + 1]) == "Matched" and not warned(), warned())
     press("boarddone")
     local plain = 0
     for _, o in ipairs(y) do if not has(o, "Sword") then plain = plain + 1 end end
@@ -613,8 +621,8 @@ import(code(1, {yeoman("Ann", "Club"), yeoman("Bob", "Club")}))
 toArea(figures())
 ann, bob = named("Ann")[1], named("Bob")[1]
 update(code(1, {lieutenant("Ann"), lieutenant("Bob"), member("Bob", "Trench Cleric", "md_trenchcleric")}))
-check("promoted: the same name is suggested", beside(incoming("Ann"), ann))
-check("promoted: not when the name isn't unique", whereIs(bob) == "Survivors" and #incoming() == 3 and not beside(incoming("(Trench Cleric)"), bob))
+check("promoted: the same unique name is matched", whereIs(ann) == "Matched" and incoming("Ann").nick == nil)
+check("promoted: not when the name isn't unique", whereIs(bob) == "Survivors" and #incoming() == 2 and not beside(incoming("(Trench Cleric)"), bob))
 press("boardcancel")
 
 -- Not in the catalog, and downloads that fail.
